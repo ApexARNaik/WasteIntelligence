@@ -1,0 +1,36 @@
+# Experimental prototype configuration for Stage 5-7 risk, priority, and alerts.
+# NOTE: These are experimental prototype thresholds, NOT scientifically validated
+# biological decomposition or occupational exposure limits.
+
+version: "1.0.0"
+
+thresholds:
+  fill_percent:
+    medium: 50
+    high: 80
+
+  gas_relative_percent:
+    medium: 20
+    high: 50
+
+  temperature_c:
+    medium: 30
+    high: 35
+
+  humidity:
+    medium: 60
+    high: 80
+
+priority_weights:
+  fill: 0.45
+  gas: 0.35
+  temperature: 0.10
+  humidity: 0.10
+
+priority_thresholds:
+  medium: 40
+  high: 70
+
+alerts:
+  # Optional hysteresis margin before resolving threshold-based alerts
+  hysteresis_margin: 2.0

@@ -1,6 +1,6 @@
-# Smart Waste Intelligence Backend (Stage 4)
+# Smart Waste Intelligence Backend (Stages 4–7)
 
-Local FastAPI backend for ingesting, validating, storing, and querying smart waste bin telemetry over MQTT (Wi-Fi direct and LoRa via USB serial gateway).
+Local FastAPI backend for ingesting, validating, calibrating, evaluating, and querying smart waste bin telemetry over MQTT (Wi-Fi direct and LoRa via USB serial gateway).
 
 ## 1. Project Overview
 
@@ -178,12 +178,20 @@ SQLite is configured with `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, a
 |---|---|---|
 | `GET` | `/api/health` | App status (`ok`/`degraded`), DB & MQTT connectivity, latest ingested timestamp, version |
 | `GET` | `/api/bins` | All registered bins with dynamic `online`/`offline` status and latest readings |
-| `GET` | `/api/bins/{bin_id}` | Detailed bin configuration and latest telemetry |
+| `GET` | `/api/bins/{bin_id}` | Detailed bin configuration, latest telemetry, risk, and priority |
 | `GET` | `/api/bins/{bin_id}/latest` | Most recent reading for the bin (`has_telemetry` flag when empty) |
-| `GET` | `/api/bins/{bin_id}/history` | Paginated history (`start`, `end`, `limit`, `offset`) |
-| `GET` | `/api/telemetry` | All telemetry with optional filters (`bin_id`, `transport`, `start`, `end`, `limit`, `offset`) |
+| `GET` | `/api/bins/{bin_id}/history` | Paginated history (`start`, `end`, `include_synthetic`, `limit`, `offset`) |
+| `GET` | `/api/bins/{bin_id}/risk` | Deterministic threshold-based decomposition risk assessment |
+| `GET` | `/api/bins/{bin_id}/priority` | Weighted collection priority score (`LOW`/`MEDIUM`/`HIGH`/`UNAVAILABLE`) |
+| `GET` | `/api/bins/{bin_id}/alerts` | Persistent alerts for a specific bin (`status=active|resolved`) |
+| `GET` | `/api/bins/{bin_id}/calibration` | Per-bin sensor calibration configuration |
+| `GET` | `/api/telemetry` | All telemetry with optional filters (`bin_id`, `transport`, `start`, `end`, `include_synthetic`, `limit`, `offset`) |
+| `GET` | `/api/alerts` | Fleet-wide persistent alerts (`bin_id`, `status`, `limit`, `offset`) |
+| `GET` | `/api/collection/priorities` | Physical bins ranked by descending priority score (offline/unavailable separated) |
 | `GET` | `/api/stats/communication` | Received packet counts (total, Wi-Fi, LoRa, per-bin), average LoRa RSSI/SNR |
 | `GET` | `/api/stats/overview` | Physical bin counts, online/offline counts, average fill %, threshold count, total records |
+| `GET` | `/api/stats/risk` | Fleet-wide risk distribution and active alert count |
+| `GET` | `/api/ml/status` | Availability and evaluation metadata for supplementary ML models |
 
 Interactive documentation:
 - Swagger UI: `http://127.0.0.1:8000/docs`
@@ -221,14 +229,43 @@ Publish synthetic Wi-Fi or LoRa packets to the local broker without hardware:
 
 > **Note:** Point `DATABASE_URL` to a separate development/test database when running synthetic demonstrations so synthetic data does not contaminate real sensor datasets for future ML stages.
 
-## 11. Running Automated Tests
+## 11. Sensor Calibration, Dataset Export & ML Commands (Windows PowerShell)
+
+Record a bin's clean-air baseline ADC (computed as median of stable reference readings) and confirm its MQ sensor model:
+
+```powershell
+& .\.venv\Scripts\python.exe scripts\calibrate_bin.py --bin-id BIN_01 --mq-type MQ135 --readings 512 515 510 514 511 --direction 1
+```
+
+Export real, confirmed-MQ, calibrated telemetry from SQLite (excludes synthetic & uncalibrated records):
+
+```powershell
+& .\.venv\Scripts\python.exe -m ml.export_dataset --output data\ml_real_dataset.csv
+```
+
+Train and evaluate the supplementary Random Forest and ANN classifiers on real data (refuses training when insufficient data or class diversity exists):
+
+```powershell
+& .\.venv\Scripts\python.exe -m ml.train --mode real
+```
+
+Optional synthetic demonstration mode (artifacts saved separately under `models/demo/` and `reports/ml/demo/`):
+
+```powershell
+& .\.venv\Scripts\python.exe -m ml.train --mode demo --demo-samples 180
+```
+
+> **Note:** ML models are trained against prototype threshold-derived labels and measure agreement with threshold rules, not real-world biological decomposition accuracy.
+
+## 12. Running Automated Tests
 
 ```powershell
 & .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-## 12. Known Limitations & Future Integration Points
+## 13. Known Limitations & Future Integration Points
 
-- **Hardware integration:** Simultaneous dual-node operation (`BIN_01` + `BIN_02`) and full Wi-Fi/LoRa failover verification are deferred to hardware integration.
-- **No ML / risk scoring yet:** Stage 4 stores raw `gas_raw` ADC values and preserves `mq_type` (`MQ`, `MQ135`, etc.) without invented ppm conversions or decomposition-risk models.
-- **Future stages:** `ml/` (dataset curation, preprocessing, decomposition risk modeling), `dashboard/` (digital twin & fleet UI), and collection route prioritization will consume the `/api/*` endpoints and SQLite `telemetry` table.
+- **Experimental thresholds:** Values in `configs/risk_config.yaml` are experimental prototype thresholds, not scientifically validated biological decomposition or occupational exposure limits.
+- **No hardware calibration values invented:** Real bins start uncalibrated (`baseline_adc: null`) and report `UNKNOWN` risk and `UNAVAILABLE` priority until calibrated with real clean-air readings.
+- **Hardware integration:** Simultaneous dual-node operation (`BIN_01` + `BIN_02`) and full Wi-Fi/LoRa failover verification remain deferred to hardware integration.
+- **Future stages:** `dashboard/` UI and collection route optimization will consume `/api/collection/priorities`, `/api/alerts`, `/api/bins/{bin_id}/risk`, and `/api/stats/risk`.

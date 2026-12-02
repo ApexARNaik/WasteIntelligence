@@ -46,6 +46,7 @@ def build_sample_payload(
         "humidity": humidity,
         "mq_type": mq_type,
         "gas_raw": gas_raw,
+        "is_synthetic": True,
     }
 
     if transport == "lora":

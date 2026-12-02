@@ -3,7 +3,7 @@
 from collections.abc import Generator
 from datetime import datetime, timezone
 
-from sqlalchemy import Engine, create_engine, event, select
+from sqlalchemy import Engine, create_engine, event, select, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import Settings, get_settings
@@ -99,11 +99,54 @@ def seed_default_bins(session: Session) -> None:
         session.commit()
 
 
+def migrate_schema(target_engine: Engine) -> None:
+    """Safely add Stage 5-7 columns and indexes to existing SQLite tables without data loss."""
+    migrations: dict[str, list[tuple[str, str]]] = {
+        "bins": [
+            ("mq_type_confirmed", "BOOLEAN NOT NULL DEFAULT 0"),
+        ],
+        "telemetry": [
+            ("is_synthetic", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("mq_type_confirmed", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("gas_relative_percent", "FLOAT"),
+            ("risk_level", "VARCHAR(16)"),
+            ("priority_score", "FLOAT"),
+        ],
+    }
+
+    with target_engine.begin() as conn:
+        for table_name, columns in migrations.items():
+            existing_cols = {
+                row[1]
+                for row in conn.execute(text(f"PRAGMA table_info({table_name});")).all()
+            }
+            if not existing_cols:
+                continue
+            for col_name, col_ddl in columns:
+                if col_name not in existing_cols:
+                    conn.execute(
+                        text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl};")
+                    )
+
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_telemetry_is_synthetic ON telemetry (is_synthetic);"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_telemetry_risk_level ON telemetry (risk_level);"
+            )
+        )
+
+
 def init_db(engine: Engine, session_factory: sessionmaker[Session]) -> None:
-    """Create all tables and seed pre-registered physical bins."""
+    """Create all tables, apply additive migrations, and seed pre-registered physical bins."""
     import app.models  # noqa: F401  Ensure ORM models are registered on Base.metadata
 
     Base.metadata.create_all(bind=engine)
+    if str(engine.url).startswith("sqlite"):
+        migrate_schema(engine)
     with session_factory() as session:
         seed_default_bins(session)
 

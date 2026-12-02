@@ -1,0 +1,21 @@
+# Per-bin sensor calibration configuration.
+# Do NOT invent clean-air baseline_adc values for real hardware.
+# Populate baseline_adc using clean-air reference readings (median) via the
+# calibration script or database calibration service.
+
+bins:
+  BIN_01:
+    mq_type: null          # e.g., MQ2, MQ135 (ambiguous "MQ" is treated as unconfirmed)
+    baseline_adc: null     # Clean-air median ADC value (0..4095)
+    direction: 1           # +1 if gas increase raises ADC, -1 if it lowers ADC
+    empty_distance_cm: null
+    full_distance_cm: null
+    calibrated_at: null
+
+  BIN_02:
+    mq_type: null          # e.g., MQ135
+    baseline_adc: null     # Clean-air median ADC value (0..4095)
+    direction: 1
+    empty_distance_cm: null
+    full_distance_cm: null
+    calibrated_at: null

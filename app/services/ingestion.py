@@ -12,9 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import Settings
+from app.config import Settings, load_risk_config
 from app.models import Bin, Telemetry
 from app.schemas import TelemetryIn
+from app.services.alert_service import evaluate_and_sync_alerts
+from app.services.calibration import get_bin_calibration, is_confirmed_mq_type
+from app.services.priority_engine import evaluate_bin_priority
+from app.services.risk_engine import evaluate_bin_risk
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +100,7 @@ def ingest_telemetry(
             reason="Duplicate payload within deduplication window",
         )
 
+    mq_confirmed = is_confirmed_mq_type(telemetry.mq_type)
     record = Telemetry(
         bin_id=telemetry.bin_id,
         packet_id=telemetry.packet_id,
@@ -114,17 +119,60 @@ def ingest_telemetry(
         received_at=telemetry.received_at,
         ingested_at=ingested_at,
         payload_hash=payload_hash,
+        is_synthetic=telemetry.is_synthetic,
+        mq_type_confirmed=mq_confirmed,
     )
 
     try:
         session.add(record)
         session.flush()
 
-        bin_obj.last_seen_at = ingested_at
-        bin_obj.last_transport = telemetry.transport
-        bin_obj.latest_telemetry_id = record.id
-        bin_obj.mq_type = telemetry.mq_type
-        bin_obj.updated_at = ingested_at
+        # Prevent synthetic telemetry from contaminating physical-bin state or alerts
+        if not (telemetry.is_synthetic and bin_obj.is_physical):
+            bin_obj.last_seen_at = ingested_at
+            bin_obj.last_transport = telemetry.transport
+            bin_obj.latest_telemetry_id = record.id
+            bin_obj.mq_type = telemetry.mq_type
+            bin_obj.mq_type_confirmed = mq_confirmed
+            bin_obj.updated_at = ingested_at
+
+            try:
+                risk_cfg = load_risk_config()
+                calibration = get_bin_calibration(session, bin_obj.bin_id)
+                risk = evaluate_bin_risk(
+                    bin_obj,
+                    record,
+                    calibration,
+                    risk_cfg,
+                    is_stale=False,
+                    now=ingested_at,
+                )
+                priority = evaluate_bin_priority(
+                    bin_obj,
+                    record,
+                    calibration,
+                    risk_cfg,
+                    is_offline=False,
+                    now=ingested_at,
+                )
+                record.gas_relative_percent = risk.gas_relative_percent
+                record.risk_level = risk.risk_level
+                record.priority_score = priority.priority_score
+
+                evaluate_and_sync_alerts(
+                    session,
+                    bin_obj=bin_obj,
+                    telemetry=record,
+                    risk=risk,
+                    risk_config=risk_cfg,
+                    now=ingested_at,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Nonfatal intelligence evaluation error during ingestion for %s: %s",
+                    bin_obj.bin_id,
+                    exc,
+                )
 
         session.commit()
     except SQLAlchemyError:

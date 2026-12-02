@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings, get_settings
 from app.database import SessionLocal, engine, init_db
 from app.mqtt_client import TelemetryMQTTClient
-from app.routes import bins, health, telemetry
+from app.routes import alerts, bins, health, intelligence, telemetry
+from app.services.calibration import sync_calibrations_from_yaml
 
 
 def configure_logging(log_level: str) -> None:
@@ -37,6 +38,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
         init_db(db_engine, db_session_factory)
+        with db_session_factory() as session:
+            sync_calibrations_from_yaml(session, settings.sensors_config_path)
         mqtt_client = TelemetryMQTTClient(
             settings=settings,
             session_factory=db_session_factory,
@@ -58,6 +61,8 @@ def create_app(
     fastapi_app.include_router(health.router)
     fastapi_app.include_router(bins.router)
     fastapi_app.include_router(telemetry.router)
+    fastapi_app.include_router(alerts.router)
+    fastapi_app.include_router(intelligence.router)
 
     return fastapi_app
 

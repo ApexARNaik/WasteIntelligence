@@ -51,6 +51,9 @@ class Bin(Base):
     location: Mapped[str | None] = mapped_column(String(256), nullable=True)
     is_physical: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     mq_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    mq_type_confirmed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     empty_distance_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     full_distance_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(
@@ -136,6 +139,15 @@ class Telemetry(Base):
         default=lambda: datetime.now(timezone.utc),
     )
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    is_synthetic: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, index=True
+    )
+    mq_type_confirmed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    gas_relative_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    risk_level: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    priority_score: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     bin: Mapped["Bin"] = relationship(
         "Bin",
@@ -143,3 +155,71 @@ class Telemetry(Base):
         foreign_keys=[bin_id],
         primaryjoin="Telemetry.bin_id == Bin.bin_id",
     )
+
+
+class BinCalibration(Base):
+    """Per-bin sensor calibration and MQ type confirmation configuration."""
+
+    __tablename__ = "bin_calibrations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bin_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("bins.bin_id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+    mq_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    mq_type_confirmed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    baseline_adc: Mapped[float | None] = mapped_column(Float, nullable=True)
+    direction: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    empty_distance_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    full_distance_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    calibrated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
+class Alert(Base):
+    """Persistent rule-based alert record with active/resolved lifecycle."""
+
+    __tablename__ = "alerts"
+    __table_args__ = (
+        Index("ix_alerts_bin_type_status", "bin_id", "alert_type", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bin_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("bins.bin_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    alert_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    message: Mapped[str] = mapped_column(String(512), nullable=False)
+    observed_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    threshold_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active", index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        index=True,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

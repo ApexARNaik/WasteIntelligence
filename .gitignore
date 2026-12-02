@@ -21,9 +21,14 @@ data/*.db-wal
 data/*.db-shm
 data/*.sqlite
 data/*.sqlite3
+data/*.csv
 *.db
 *.db-wal
 *.db-shm
+
+# Trained ML artifacts (reproducible via ml/train.py)
+models/
+reports/
 
 # Logs
 *.log

@@ -49,6 +49,7 @@ class TelemetryIn(BaseModel):
     rssi_dbm: float | None = Field(default=None)
     snr_db: float | None = Field(default=None)
     received_at: datetime | None = Field(default=None)
+    is_synthetic: bool = Field(default=False)
 
     @field_validator("bin_id")
     @classmethod
@@ -129,6 +130,122 @@ class TelemetryOut(BaseModel):
     received_at: datetime
     ingested_at: datetime
     payload_hash: str
+    is_synthetic: bool = False
+    mq_type_confirmed: bool = False
+    gas_relative_percent: float | None = None
+    risk_level: str | None = None
+    priority_score: float | None = None
+
+
+class RiskAssessmentOut(BaseModel):
+    """Deterministic threshold-based decomposition risk assessment."""
+
+    bin_id: str
+    risk_level: Literal["LOW", "MEDIUM", "HIGH", "UNKNOWN"]
+    gas_severity: int | None
+    temperature_severity: int | None
+    humidity_severity: int | None
+    gas_relative_percent: float | None
+    mq_type: str | None
+    mq_type_confirmed: bool
+    calibration_available: bool
+    reasons: list[str]
+    config_version: str
+    evaluated_at: datetime
+    is_stale: bool = False
+    ml_prediction: str | None = None
+    ml_model_type: str | None = None
+    disclaimer: str = (
+        "Experimental prototype classification; does not measure verified biological "
+        "decomposition or occupational exposure limits."
+    )
+
+
+class PriorityScoreOut(BaseModel):
+    """Weighted collection priority score and classification."""
+
+    bin_id: str
+    priority_level: Literal["LOW", "MEDIUM", "HIGH", "UNAVAILABLE"]
+    priority_score: float | None
+    is_complete: bool
+    is_offline: bool
+    is_stale: bool
+    fill_score: float | None
+    gas_score: float | None
+    temperature_score: float | None
+    humidity_score: float | None
+    missing_fields: list[str]
+    config_version: str
+    evaluated_at: datetime
+
+
+class AlertOut(BaseModel):
+    """Persistent rule-based alert representation."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    bin_id: str
+    alert_type: str
+    severity: Literal["LOW", "MEDIUM", "HIGH"]
+    message: str
+    observed_value: float | None
+    threshold_value: float | None
+    status: Literal["active", "resolved"]
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: datetime | None
+
+
+class BinCalibrationOut(BaseModel):
+    """Per-bin calibration state."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bin_id: str
+    mq_type: str | None
+    mq_type_confirmed: bool
+    baseline_adc: float | None
+    direction: int
+    empty_distance_cm: float | None
+    full_distance_cm: float | None
+    calibrated_at: datetime | None
+    updated_at: datetime
+
+
+class CollectionPrioritiesResponse(BaseModel):
+    """Ranked physical bins by descending collection priority score."""
+
+    ranked_bins: list[PriorityScoreOut]
+    offline_bins: list[PriorityScoreOut]
+    unavailable_bins: list[PriorityScoreOut]
+    evaluated_at: datetime
+
+
+class RiskStatsResponse(BaseModel):
+    """Fleet-wide risk distribution across physical bins."""
+
+    total_physical_bins: int
+    low_risk_bins: int
+    medium_risk_bins: int
+    high_risk_bins: int
+    unknown_risk_bins: int
+    active_alerts_count: int
+    config_version: str
+
+
+class MLStatusResponse(BaseModel):
+    """Availability and metadata for supplementary ML models."""
+
+    real_models_available: bool
+    demo_models_available: bool
+    active_model_scope: Literal["real", "demo", "none"]
+    available_models: list[str]
+    metrics_summary: dict[str, Any] | None = None
+    limitation_note: str = (
+        "ML models are trained against threshold-derived labels and measure agreement "
+        "with prototype threshold rules, not real-world biological decomposition accuracy."
+    )
 
 
 class BinSummary(BaseModel):
@@ -140,6 +257,7 @@ class BinSummary(BaseModel):
     is_physical: bool
     status: Literal["online", "offline"]
     mq_type: str | None
+    mq_type_confirmed: bool = False
     latest_fill_percent: float | None
     latest_gas_raw: int | None
     latest_temperature_c: float | None
@@ -157,6 +275,7 @@ class BinDetailResponse(BaseModel):
     is_physical: bool
     status: Literal["online", "offline"]
     mq_type: str | None
+    mq_type_confirmed: bool = False
     empty_distance_cm: float | None
     full_distance_cm: float | None
     last_transport: Literal["wifi", "lora"] | None
@@ -164,6 +283,8 @@ class BinDetailResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     latest_telemetry: TelemetryOut | None
+    risk: RiskAssessmentOut | None = None
+    priority: PriorityScoreOut | None = None
 
 
 class LatestTelemetryResponse(BaseModel):

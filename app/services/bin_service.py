@@ -6,6 +6,7 @@ from typing import Literal
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.config import load_risk_config
 from app.models import Bin, Telemetry
 from app.schemas import (
     BinCommunicationStats,
@@ -17,6 +18,9 @@ from app.schemas import (
     PaginatedTelemetryResponse,
     TelemetryOut,
 )
+from app.services.calibration import get_bin_calibration
+from app.services.priority_engine import evaluate_bin_priority
+from app.services.risk_engine import evaluate_bin_risk
 
 
 def compute_bin_status(
@@ -64,6 +68,7 @@ def list_bins_summary(
                     b.last_seen_at, offline_timeout_seconds, now=now
                 ),
                 mq_type=b.mq_type,
+                mq_type_confirmed=b.mq_type_confirmed,
                 latest_fill_percent=latest.fill_percent if latest else None,
                 latest_gas_raw=latest.gas_raw if latest else None,
                 latest_temperature_c=latest.temperature_c if latest else None,
@@ -90,13 +95,35 @@ def get_bin_detail(
     if b is None:
         return None
 
+    bin_status = compute_bin_status(b.last_seen_at, offline_timeout_seconds, now=now)
+    is_offline = bin_status == "offline"
+    calibration = get_bin_calibration(session, b.bin_id)
+    risk_cfg = load_risk_config()
+    risk = evaluate_bin_risk(
+        b,
+        b.latest_telemetry,
+        calibration,
+        risk_cfg,
+        is_stale=is_offline,
+        now=now,
+    )
+    priority = evaluate_bin_priority(
+        b,
+        b.latest_telemetry,
+        calibration,
+        risk_cfg,
+        is_offline=is_offline,
+        now=now,
+    )
+
     return BinDetailResponse(
         bin_id=b.bin_id,
         name=b.name,
         location=b.location,
         is_physical=b.is_physical,
-        status=compute_bin_status(b.last_seen_at, offline_timeout_seconds, now=now),
+        status=bin_status,
         mq_type=b.mq_type,
+        mq_type_confirmed=b.mq_type_confirmed,
         empty_distance_cm=b.empty_distance_cm,
         full_distance_cm=b.full_distance_cm,
         last_transport=b.last_transport,
@@ -108,6 +135,8 @@ def get_bin_detail(
             if b.latest_telemetry is not None
             else None
         ),
+        risk=risk,
+        priority=priority,
     )
 
 
@@ -142,11 +171,14 @@ def query_telemetry(
     transport: str | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
+    include_synthetic: bool = False,
     limit: int = 100,
     offset: int = 0,
 ) -> PaginatedTelemetryResponse:
     """Query historical telemetry with deterministic ordering and pagination."""
     conditions = []
+    if not include_synthetic:
+        conditions.append(Telemetry.is_synthetic.is_(False))
     if bin_id is not None:
         conditions.append(Telemetry.bin_id == bin_id)
     if transport is not None:
