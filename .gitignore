@@ -30,6 +30,10 @@ data/*.csv
 models/
 reports/
 
+# Frontend build & dependencies
+dashboard/node_modules/
+dashboard/dist/
+
 # Logs
 *.log
 

@@ -361,3 +361,206 @@ class OverviewStatsResponse(BaseModel):
     fill_threshold_percent: float
     bins_above_fill_threshold: int
     total_telemetry_records: int
+
+
+class RouteWaypoint(BaseModel):
+    """Virtual road node waypoint along a truck route."""
+
+    node_id: str
+    x: float
+    y: float
+
+
+class SimulatedBinOut(BaseModel):
+    """Simulated digital twin bin state."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bin_id: str
+    name: str
+    sector: str
+    node_id: str
+    x: float
+    y: float
+    fill_percent: float
+    gas_relative_percent: float
+    temperature_c: float
+    humidity: float
+    risk_level: Literal["LOW", "MEDIUM", "HIGH"]
+    priority_score: float
+    priority_level: Literal["LOW", "MEDIUM", "HIGH"]
+    simulation_status: str
+    last_collection_at: datetime | None
+    updated_at: datetime
+    is_simulated: bool = True
+
+
+class SimulatedBinUpdateIn(BaseModel):
+    """Validated manual adjustment for a simulated bin."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    fill_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    gas_relative_percent: float | None = Field(default=None, ge=-50.0, le=200.0)
+    temperature_c: float | None = Field(default=None, ge=0.0, le=60.0)
+    humidity: float | None = Field(default=None, ge=0.0, le=100.0)
+    trigger_high_risk: bool = False
+
+
+class SimulatedAlertOut(BaseModel):
+    """Alert generated for a simulated bin."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    bin_id: str
+    alert_type: str
+    severity: Literal["LOW", "MEDIUM", "HIGH"]
+    message: str
+    observed_value: float | None
+    threshold_value: float | None
+    status: Literal["active", "resolved"]
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: datetime | None
+    is_simulated: bool = True
+
+
+class SimulatedTruckOut(BaseModel):
+    """Simulated truck state and active route."""
+
+    truck_id: str
+    name: str
+    x: float
+    y: float
+    current_node_id: str
+    capacity: float
+    current_load: float
+    state: Literal[
+        "IDLE",
+        "DISPATCHED",
+        "EN_ROUTE",
+        "COLLECTING",
+        "AWAITING_MANUAL_COLLECTION",
+        "RETURNING",
+        "UNLOADING",
+    ]
+    assigned_bin_id: str | None
+    assigned_event_id: int | None
+    route: list[RouteWaypoint]
+    route_index: int
+    collection_count: int
+    updated_at: datetime
+    is_simulated: bool = True
+
+
+class CollectionEventOut(BaseModel):
+    """Collection event history record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    bin_id: str
+    truck_id: str
+    bin_type: Literal["physical", "simulated"]
+    dispatch_at: datetime
+    arrival_at: datetime | None
+    completion_at: datetime | None
+    fill_before: float | None
+    fill_after: float | None
+    status: str
+    completion_method: str | None
+    notes: str | None
+
+
+class SimulationSettingsUpdateIn(BaseModel):
+    """Validated simulation control update."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    speed: float | None = Field(default=None, ge=0.25, le=10.0)
+    auto_dispatch: bool | None = None
+
+
+class DispatchRequestIn(BaseModel):
+    """Optional manual dispatch target."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bin_id: str | None = Field(default=None, min_length=1, max_length=64)
+    truck_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class CollectionConfirmIn(BaseModel):
+    """Optional note when confirming a physical bin collection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notes: str | None = Field(default=None, max_length=512)
+
+
+class UnifiedQueueItemOut(BaseModel):
+    """Unified collection priority queue entry across physical and simulated bins."""
+
+    rank: int | None
+    bin_id: str
+    bin_type: Literal["physical", "simulated"]
+    sector: str | None
+    eligible_for_dispatch: bool
+    ineligible_reason: str | None
+    priority_score: float | None
+    priority_level: Literal["LOW", "MEDIUM", "HIGH", "UNAVAILABLE"]
+    fill_percent: float | None
+    risk_level: Literal["LOW", "MEDIUM", "HIGH", "UNKNOWN"]
+    status: Literal["online", "offline", "simulated"]
+    assigned_truck_id: str | None
+    collection_status: str
+
+
+class CityNodeOut(BaseModel):
+    """Virtual road node for SVG map rendering."""
+
+    node_id: str
+    x: float
+    y: float
+    label: str
+
+
+class CityEdgeOut(BaseModel):
+    """Virtual road segment connecting two nodes."""
+
+    from_node: str
+    to_node: str
+
+
+class PhysicalBinMapLocationOut(BaseModel):
+    """Illustrative virtual location for a physical bin."""
+
+    bin_id: str
+    sector: str
+    node_id: str
+    x: float
+    y: float
+
+
+class SimulationStateOut(BaseModel):
+    """Complete snapshot of simulation engine, virtual city, bins, trucks, and alerts."""
+
+    running: bool
+    speed: float
+    auto_dispatch: bool
+    tick_count: int
+    seed: int
+    depot: CityNodeOut
+    road_nodes: list[CityNodeOut]
+    road_edges: list[CityEdgeOut]
+    physical_locations: list[PhysicalBinMapLocationOut]
+    simulated_bins: list[SimulatedBinOut]
+    trucks: list[SimulatedTruckOut]
+    simulated_alerts: list[SimulatedAlertOut]
+    unified_queue: list[UnifiedQueueItemOut]
+    active_missions_count: int
+    note: str = (
+        "All simulated bins, trucks, and virtual city coordinates are illustrative "
+        "demonstrations and remain isolated from physical telemetry and real ML data."
+    )

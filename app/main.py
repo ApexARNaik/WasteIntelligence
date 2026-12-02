@@ -10,8 +10,18 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings, get_settings
 from app.database import SessionLocal, engine, init_db
 from app.mqtt_client import TelemetryMQTTClient
-from app.routes import alerts, bins, health, intelligence, telemetry
+from app.routes import (
+    alerts,
+    bins,
+    collection,
+    fleet,
+    health,
+    intelligence,
+    simulation,
+    telemetry,
+)
 from app.services.calibration import sync_calibrations_from_yaml
+from app.services.simulation_engine import SimulationEngine
 
 
 def configure_logging(log_level: str) -> None:
@@ -40,6 +50,12 @@ def create_app(
         init_db(db_engine, db_session_factory)
         with db_session_factory() as session:
             sync_calibrations_from_yaml(session, settings.sensors_config_path)
+        sim_engine = SimulationEngine(
+            settings=settings,
+            session_factory=db_session_factory,
+        )
+        fastapi_app.state.simulation_engine = sim_engine
+        sim_engine.start_background_loop()
         mqtt_client = TelemetryMQTTClient(
             settings=settings,
             session_factory=db_session_factory,
@@ -50,6 +66,7 @@ def create_app(
             yield
         finally:
             mqtt_client.stop()
+            sim_engine.stop_background_loop()
 
     fastapi_app = FastAPI(
         title=settings.app_name,
@@ -63,6 +80,9 @@ def create_app(
     fastapi_app.include_router(telemetry.router)
     fastapi_app.include_router(alerts.router)
     fastapi_app.include_router(intelligence.router)
+    fastapi_app.include_router(simulation.router)
+    fastapi_app.include_router(fleet.router)
+    fastapi_app.include_router(collection.router)
 
     return fastapi_app
 

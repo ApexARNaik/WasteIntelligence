@@ -1,0 +1,159 @@
+# Illustrative fictional city layout and simulation parameters for Stages 8-9.
+# NOTE: Coordinates are virtual SVG canvas coordinates (1000x620), NOT real GPS coordinates.
+
+seed: 42
+tick_interval_seconds: 1.0
+default_speed: 1.0
+auto_dispatch: true
+truck_speed_units_per_sec: 95.0
+truck_capacity: 200.0
+depot_return_load_ratio: 0.85
+
+fill_increment_range: [0.8, 2.2]
+gas_delta_range: [-1.5, 3.2]
+temp_range_c: [23.0, 37.5]
+humidity_range: [45.0, 88.0]
+
+depot:
+  node_id: "N_DEPOT"
+  name: "Central Municipal Depot"
+  x: 110
+  y: 310
+
+road_network:
+  nodes:
+    N_DEPOT: { x: 110, y: 310, label: "Central Depot" }
+    N_W1:    { x: 250, y: 140, label: "West North Gate" }
+    N_W2:    { x: 250, y: 310, label: "West Junction" }
+    N_W3:    { x: 250, y: 480, label: "West South Gate" }
+    N_C1:    { x: 470, y: 140, label: "North Plaza" }
+    N_C2:    { x: 470, y: 310, label: "Civic Center" }
+    N_C3:    { x: 470, y: 480, label: "River Crossing" }
+    N_E1:    { x: 700, y: 140, label: "Tech Park" }
+    N_E2:    { x: 700, y: 310, label: "East Commons" }
+    N_E3:    { x: 700, y: 480, label: "Green Market" }
+    N_F1:    { x: 890, y: 140, label: "University Ave" }
+    N_F2:    { x: 890, y: 310, label: "East Terminal" }
+    N_F3:    { x: 890, y: 480, label: "South Harbor" }
+
+  edges:
+    - [N_DEPOT, N_W2]
+    - [N_DEPOT, N_W1]
+    - [N_DEPOT, N_W3]
+    - [N_W1, N_W2]
+    - [N_W2, N_W3]
+    - [N_W1, N_C1]
+    - [N_W2, N_C2]
+    - [N_W3, N_C3]
+    - [N_C1, N_C2]
+    - [N_C2, N_C3]
+    - [N_C1, N_E1]
+    - [N_C2, N_E2]
+    - [N_C3, N_E3]
+    - [N_E1, N_E2]
+    - [N_E2, N_E3]
+    - [N_E1, N_F1]
+    - [N_E2, N_F2]
+    - [N_E3, N_F3]
+    - [N_F1, N_F2]
+    - [N_F2, N_F3]
+
+physical_bin_locations:
+  BIN_01:
+    sector: "Sector A - West Junction"
+    node_id: "N_W2"
+    x: 250
+    y: 268
+  BIN_02:
+    sector: "Sector A - Civic Center"
+    node_id: "N_C2"
+    x: 470
+    y: 268
+
+simulated_bins:
+  - bin_id: "SIM_01"
+    name: "North Gate Bin"
+    sector: "Sector B - West North"
+    node_id: "N_W1"
+    x: 250
+    y: 102
+    initial_fill: 38.0
+    initial_gas_rel: 12.0
+    initial_temp_c: 26.5
+    initial_humidity: 58.0
+  - bin_id: "SIM_02"
+    name: "South Gate Bin"
+    sector: "Sector B - West South"
+    node_id: "N_W3"
+    x: 250
+    y: 520
+    initial_fill: 64.0
+    initial_gas_rel: 24.0
+    initial_temp_c: 28.2
+    initial_humidity: 62.0
+  - bin_id: "SIM_03"
+    name: "North Plaza Bin"
+    sector: "Sector C - North Plaza"
+    node_id: "N_C1"
+    x: 470
+    y: 102
+    initial_fill: 78.0
+    initial_gas_rel: 42.0
+    initial_temp_c: 31.4
+    initial_humidity: 67.0
+  - bin_id: "SIM_04"
+    name: "River Walk Bin"
+    sector: "Sector C - River Crossing"
+    node_id: "N_C3"
+    x: 470
+    y: 520
+    initial_fill: 28.0
+    initial_gas_rel: 8.0
+    initial_temp_c: 25.0
+    initial_humidity: 54.0
+  - bin_id: "SIM_05"
+    name: "Tech Park Bin"
+    sector: "Sector D - Tech Park"
+    node_id: "N_E1"
+    x: 700
+    y: 102
+    initial_fill: 52.0
+    initial_gas_rel: 18.0
+    initial_temp_c: 27.5
+    initial_humidity: 59.0
+  - bin_id: "SIM_06"
+    name: "East Commons Bin"
+    sector: "Sector D - East Commons"
+    node_id: "N_E2"
+    x: 700
+    y: 268
+    initial_fill: 84.0
+    initial_gas_rel: 54.0
+    initial_temp_c: 33.0
+    initial_humidity: 74.0
+  - bin_id: "SIM_07"
+    name: "Green Market Bin"
+    sector: "Sector E - Green Market"
+    node_id: "N_E3"
+    x: 700
+    y: 520
+    initial_fill: 45.0
+    initial_gas_rel: 15.0
+    initial_temp_c: 26.8
+    initial_humidity: 61.0
+  - bin_id: "SIM_08"
+    name: "University Terminal Bin"
+    sector: "Sector E - University Ave"
+    node_id: "N_F1"
+    x: 890
+    y: 102
+    initial_fill: 71.0
+    initial_gas_rel: 31.0
+    initial_temp_c: 30.2
+    initial_humidity: 68.0
+
+trucks:
+  - truck_id: "TRUCK_01"
+    name: "Simulated Truck 01"
+  - truck_id: "TRUCK_02"
+    name: "Simulated Truck 02"

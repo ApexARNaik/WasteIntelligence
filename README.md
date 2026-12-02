@@ -1,6 +1,6 @@
-# Smart Waste Intelligence Backend (Stages 4–7)
+# Smart Waste Intelligence System (Stages 1–9)
 
-Local FastAPI backend for ingesting, validating, calibrating, evaluating, and querying smart waste bin telemetry over MQTT (Wi-Fi direct and LoRa via USB serial gateway).
+Local FastAPI backend, simulation engine, and React/Vite Smart-City Control Centre dashboard for monitoring physical ESP32 bins (`BIN_01`, `BIN_02`) alongside an isolated virtual city simulation (`SIM_01`–`SIM_08`, `TRUCK_01`–`TRUCK_02`).
 
 ## 1. Project Overview
 
@@ -25,10 +25,14 @@ ESP32 Nodes (BIN_01, BIN_02)
                                                                         ▼
                                                       FastAPI Backend (1 Uvicorn worker)
                                                         ├── TelemetryMQTTClient (Paho v2)
-                                                        ├── Pydantic v2 Validation
-                                                        ├── Ingestion Service + Deduplication
-                                                        ├── SQLite (WAL mode)
+                                                        ├── Calibration, Risk & Priority Engines
+                                                        ├── SimulationEngine (SIM_01..08, TRUCK_01..02)
+                                                        ├── SQLite (WAL mode; physical & sim tables isolated)
                                                         └── REST API (/api/*)
+                                                                        ▲
+                                                                        │ Vite dev proxy (/api)
+                                                                        ▼
+                                                      React + Vite Dashboard (http://127.0.0.1:5173)
 ```
 
 > **Important:** Run the backend with **one Uvicorn worker** (`--workers 1`, the default) so only a single MQTT subscriber ingests from `waste/bins/telemetry`.
@@ -77,12 +81,20 @@ WasteIntelligence/
 
 ## 4. Installation (Windows PowerShell)
 
-Activate the existing virtual environment and install dependencies:
+Activate the existing virtual environment and install backend dependencies:
 
 ```powershell
 Set-Location "C:\Users\Atul RN\Downloads\WasteIntelligence"
 & .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+```
+
+Install dashboard dependencies (requires Node.js 20+ / npm):
+
+```powershell
+Set-Location "C:\Users\Atul RN\Downloads\WasteIntelligence\dashboard"
+npm install
+Set-Location "C:\Users\Atul RN\Downloads\WasteIntelligence"
 ```
 
 ## 5. Environment Configuration
@@ -190,8 +202,20 @@ SQLite is configured with `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, a
 | `GET` | `/api/collection/priorities` | Physical bins ranked by descending priority score (offline/unavailable separated) |
 | `GET` | `/api/stats/communication` | Received packet counts (total, Wi-Fi, LoRa, per-bin), average LoRa RSSI/SNR |
 | `GET` | `/api/stats/overview` | Physical bin counts, online/offline counts, average fill %, threshold count, total records |
-| `GET` | `/api/stats/risk` | Fleet-wide risk distribution and active alert count |
+| `GET` | `/api/stats/risk` | Fleet-wide live risk distribution and active alert count |
 | `GET` | `/api/ml/status` | Availability and evaluation metadata for supplementary ML models |
+| `GET` | `/api/config/risk` | Active experimental thresholds and priority weights |
+| `GET` | `/api/simulation/state` | Full simulation state, virtual city graph, simulated bins, trucks, queue, alerts |
+| `POST` | `/api/simulation/start` | Start the single background simulation tick loop |
+| `POST` | `/api/simulation/pause` | Pause the simulation tick loop |
+| `POST` | `/api/simulation/reset` | Reset simulated bins, trucks, alerts, and simulated events (never real data) |
+| `PATCH` | `/api/simulation/settings` | Update simulation speed (`0.25`–`10`) and `auto_dispatch` |
+| `PATCH` | `/api/simulation/bins/{bin_id}` | Adjust simulated bin values or trigger illustrative high-risk state |
+| `GET` | `/api/fleet/trucks` | List simulated trucks, loads, states, and Dijkstra routes |
+| `POST` | `/api/fleet/dispatch` | Manually dispatch an available truck to a target or top-priority eligible bin |
+| `GET` | `/api/collection/queue` | Unified priority queue across physical and simulated bins |
+| `GET` | `/api/collection/events` | Collection event history |
+| `POST` | `/api/collection/events/{event_id}/confirm` | Confirm manual emptying of a physical bin |
 
 Interactive documentation:
 - Swagger UI: `http://127.0.0.1:8000/docs`
@@ -217,6 +241,31 @@ Terminal 3 — FastAPI backend:
 ```powershell
 & .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+Terminal 4 — React dashboard:
+
+```powershell
+Set-Location "C:\Users\Atul RN\Downloads\WasteIntelligence\dashboard"
+npm run dev
+```
+
+Dashboard & Backend URLs:
+- React Dashboard: `http://127.0.0.1:5173`
+- Swagger UI: `http://127.0.0.1:8000/docs`
+- Health endpoint: `http://127.0.0.1:8000/api/health`
+- Bins endpoint: `http://127.0.0.1:8000/api/bins`
+
+### Simulation Operation, Dispatch & Physical vs Simulated Isolation
+- **Virtual City & Dijkstra Routing:** Defined in `configs/simulation.yaml` as illustrative SVG coordinates (`1000x600`, not real GPS). Trucks route along connected road segments via Dijkstra's shortest-path algorithm (`app/services/routing.py`).
+- **Dispatch & Capacity:** Available (`IDLE`) trucks pick the highest-priority eligible bin (`priority_score >= 40` for auto-dispatch), prevent duplicate assignments to the same bin, collect waste, and return to `DEPOT` to unload when load reaches `85%` of capacity.
+- **Data Separation:** Simulated bins (`simulated_bins`), simulated alerts (`simulated_alerts`), trucks (`simulated_trucks`), and collection events (`collection_events`) are stored separately from physical `bins`, `telemetry`, `bin_calibrations`, and `alerts`. Resetting the simulation never modifies or deletes physical telemetry.
+- **Physical Collection Behaviour:** Offline physical bins and bins with `UNAVAILABLE` scores are excluded from automatic dispatch. When a truck arrives at a physical bin, it sets the event to `awaiting_manual_collection` without altering real sensor readings; completion occurs only via manual confirmation (`POST /api/collection/events/{id}/confirm`) or sustained real fill decrease detected in telemetry.
+
+### Demo Walkthrough (No Hardware Required)
+1. Start Terminal 3 (FastAPI) and Terminal 4 (React dashboard) — Mosquitto and serial bridge are optional for pure simulation demos.
+2. Open `http://127.0.0.1:5173` and go to **Digital Twin**.
+3. Click **Start Simulation**, adjust speed (e.g., `2x`), or click any `SIM_01`–`SIM_08` marker and click **Trigger High Risk** to watch automatic truck dispatch and animated road traversal.
+4. Inspect **Fleet & Collection** for the unified priority queue and collection event history, and **Bin Monitoring** to confirm offline physical bins remain offline without fabricated readings.
 
 ## 10. Synthetic Telemetry Publisher
 
@@ -257,10 +306,21 @@ Optional synthetic demonstration mode (artifacts saved separately under `models/
 
 > **Note:** ML models are trained against prototype threshold-derived labels and measure agreement with threshold rules, not real-world biological decomposition accuracy.
 
-## 12. Running Automated Tests
+## 12. Running Automated Tests & Frontend Checks
+
+Backend tests (`pytest`):
 
 ```powershell
 & .\.venv\Scripts\python.exe -m pytest -v
+```
+
+Frontend typecheck, lint, and production build:
+
+```powershell
+Set-Location "C:\Users\Atul RN\Downloads\WasteIntelligence\dashboard"
+npm run typecheck
+npm run lint
+npm run build
 ```
 
 ## 13. Known Limitations & Future Integration Points

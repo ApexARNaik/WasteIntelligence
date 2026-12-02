@@ -92,6 +92,90 @@ def load_risk_config(path: str | Path | None = None) -> RiskConfig:
     return RiskConfig.model_validate(raw)
 
 
+class RoadNodeConfig(BaseModel):
+    """Virtual road network node."""
+
+    x: float
+    y: float
+    label: str
+
+
+class DepotConfig(BaseModel):
+    """Virtual depot location."""
+
+    node_id: str
+    name: str
+    x: float
+    y: float
+
+
+class RoadNetworkConfig(BaseModel):
+    """Connected graph of virtual intersections and road segments."""
+
+    nodes: dict[str, RoadNodeConfig]
+    edges: list[tuple[str, str]]
+
+
+class PhysicalLocationConfig(BaseModel):
+    """Virtual map placement for physical bins."""
+
+    sector: str
+    node_id: str
+    x: float
+    y: float
+
+
+class SimulatedBinInitConfig(BaseModel):
+    """Initial seeded configuration for a simulated bin."""
+
+    bin_id: str
+    name: str
+    sector: str
+    node_id: str
+    x: float
+    y: float
+    initial_fill: float = Field(ge=0.0, le=100.0)
+    initial_gas_rel: float = Field(ge=-50.0, le=200.0)
+    initial_temp_c: float = Field(ge=0.0, le=60.0)
+    initial_humidity: float = Field(ge=0.0, le=100.0)
+
+
+class TruckInitConfig(BaseModel):
+    """Initial truck descriptor."""
+
+    truck_id: str
+    name: str
+
+
+class SimulationConfig(BaseModel):
+    """Validated configuration for city layout, simulated bins, and trucks."""
+
+    seed: int = 42
+    tick_interval_seconds: float = Field(default=1.0, gt=0.0)
+    default_speed: float = Field(default=1.0, gt=0.0, le=20.0)
+    auto_dispatch: bool = True
+    truck_speed_units_per_sec: float = Field(default=95.0, gt=0.0)
+    truck_capacity: float = Field(default=200.0, gt=0.0)
+    depot_return_load_ratio: float = Field(default=0.85, gt=0.0, le=1.0)
+    fill_increment_range: tuple[float, float] = (0.8, 2.2)
+    gas_delta_range: tuple[float, float] = (-1.5, 3.2)
+    temp_range_c: tuple[float, float] = (23.0, 37.5)
+    humidity_range: tuple[float, float] = (45.0, 88.0)
+    depot: DepotConfig
+    road_network: RoadNetworkConfig
+    physical_bin_locations: dict[str, PhysicalLocationConfig]
+    simulated_bins: list[SimulatedBinInitConfig]
+    trucks: list[TruckInitConfig]
+
+
+def load_simulation_config(path: str | Path | None = None) -> SimulationConfig:
+    """Load and validate simulation.yaml."""
+    target = resolve_project_path(path or get_settings().simulation_config_path)
+    with target.open("r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    return SimulationConfig.model_validate(raw)
+
+
 class Settings(BaseSettings):
     """Runtime settings for the Smart Waste Intelligence backend."""
 
@@ -129,6 +213,8 @@ class Settings(BaseSettings):
 
     risk_config_path: str = Field(default="configs/risk_config.yaml")
     sensors_config_path: str = Field(default="configs/sensors.yaml")
+    simulation_config_path: str = Field(default="configs/simulation.yaml")
+    simulation_autostart: bool = Field(default=False)
     ml_models_dir: str = Field(default="models")
     ml_reports_dir: str = Field(default="reports/ml")
 
