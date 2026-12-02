@@ -1,0 +1,145 @@
+"""SQLAlchemy ORM models for bins and telemetry records."""
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    TypeDecorator,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+class UTCDateTime(TypeDecorator):
+    """Store datetimes in UTC and always return timezone-aware UTC datetimes."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    def process_result_value(self, value: datetime | None, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+
+class Bin(Base):
+    """Registered waste bin metadata and latest communication state."""
+
+    __tablename__ = "bins"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bin_id: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    location: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    is_physical: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    mq_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    empty_distance_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    full_distance_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(
+        UTCDateTime, nullable=True, index=True
+    )
+    last_transport: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    latest_telemetry_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "telemetry.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_bins_latest_telemetry_id",
+        ),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    latest_telemetry: Mapped["Telemetry | None"] = relationship(
+        "Telemetry",
+        foreign_keys=[latest_telemetry_id],
+        post_update=True,
+        lazy="joined",
+    )
+    telemetry_records: Mapped[list["Telemetry"]] = relationship(
+        "Telemetry",
+        back_populates="bin",
+        foreign_keys="Telemetry.bin_id",
+        primaryjoin="Bin.bin_id == Telemetry.bin_id",
+    )
+
+
+class Telemetry(Base):
+    """Historical sensor telemetry record."""
+
+    __tablename__ = "telemetry"
+    __table_args__ = (
+        Index("ix_telemetry_bin_id_ingested_at", "bin_id", "ingested_at"),
+        Index("ix_telemetry_bin_id_received_at", "bin_id", "received_at"),
+        Index(
+            "ix_telemetry_bin_id_payload_hash_ingested_at",
+            "bin_id",
+            "payload_hash",
+            "ingested_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bin_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("bins.bin_id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    packet_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    uptime_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    distance_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fill_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    temperature_c: Mapped[float | None] = mapped_column(Float, nullable=True)
+    humidity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    mq_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    gas_raw: Mapped[int] = mapped_column(Integer, nullable=False)
+    transport: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    gateway_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    gateway_packet_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rssi_dbm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    snr_db: Mapped[float | None] = mapped_column(Float, nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, nullable=False, index=True
+    )
+    ingested_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        index=True,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+
+    bin: Mapped["Bin"] = relationship(
+        "Bin",
+        back_populates="telemetry_records",
+        foreign_keys=[bin_id],
+        primaryjoin="Telemetry.bin_id == Bin.bin_id",
+    )
