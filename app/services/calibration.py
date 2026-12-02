@@ -175,13 +175,44 @@ def save_bin_calibration(
     return cal
 
 
+def is_calibration_compatible(
+    telemetry_mq_type: str | None,
+    calibration: BinCalibration | None,
+) -> tuple[bool, str | None]:
+    """Verify calibration exists, is valid, and matches a confirmed telemetry MQ model."""
+    if (
+        calibration is None
+        or calibration.baseline_adc is None
+        or calibration.baseline_adc <= 0
+        or calibration.direction not in (1, -1)
+    ):
+        return False, "No valid clean-air baseline calibration configured"
+
+    if not is_confirmed_mq_type(telemetry_mq_type):
+        return False, f"Telemetry MQ model '{telemetry_mq_type}' is unconfirmed"
+
+    if not calibration.mq_type_confirmed or not is_confirmed_mq_type(calibration.mq_type):
+        return False, f"Calibrated MQ model '{calibration.mq_type}' is unconfirmed"
+
+    if telemetry_mq_type.strip().upper() != calibration.mq_type.strip().upper():
+        return (
+            False,
+            f"MQ model mismatch: telemetry reports '{telemetry_mq_type}' "
+            f"but calibration is for '{calibration.mq_type}'",
+        )
+
+    return True, None
+
+
 def compute_gas_relative_percent(
     gas_raw: int | None,
     calibration: BinCalibration | None,
+    *,
+    telemetry_mq_type: str | None = None,
 ) -> float | None:
     """Normalize raw ADC gas reading against clean-air baseline.
 
-    Returns None if calibration or baseline_adc is missing or invalid.
+    Returns None if calibration is missing, invalid, or incompatible with telemetry_mq_type.
     """
     if gas_raw is None or calibration is None:
         return None
@@ -189,6 +220,10 @@ def compute_gas_relative_percent(
         return None
     if calibration.direction not in (1, -1):
         return None
+    if telemetry_mq_type is not None:
+        compatible, _ = is_calibration_compatible(telemetry_mq_type, calibration)
+        if not compatible:
+            return None
 
     rel = (
         calibration.direction

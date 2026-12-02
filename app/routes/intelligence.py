@@ -167,16 +167,22 @@ def get_risk_stats(
     ).all()
 
     counts = {"LOW": 0, "MEDIUM": 0, "HIGH": 0, "UNKNOWN": 0}
+    online_count = 0
+    offline_count = 0
     for b in physical_bins:
         bin_status = compute_bin_status(
             b.last_seen_at, settings.bin_offline_timeout_seconds, now=now
         )
+        if bin_status == "offline":
+            offline_count += 1
+            continue
+        online_count += 1
         r = evaluate_bin_risk(
             b,
             b.latest_telemetry,
             calibrations.get(b.bin_id),
             risk_cfg,
-            is_stale=(bin_status == "offline"),
+            is_stale=False,
             now=now,
         )
         counts[r.risk_level] += 1
@@ -187,6 +193,8 @@ def get_risk_stats(
 
     return RiskStatsResponse(
         total_physical_bins=len(physical_bins),
+        online_bins=online_count,
+        offline_bins=offline_count,
         low_risk_bins=counts["LOW"],
         medium_risk_bins=counts["MEDIUM"],
         high_risk_bins=counts["HIGH"],

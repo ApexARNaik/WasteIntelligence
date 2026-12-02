@@ -107,7 +107,11 @@ def migrate_schema(target_engine: Engine) -> None:
         ],
         "telemetry": [
             ("is_synthetic", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("data_provenance", "VARCHAR(16) NOT NULL DEFAULT 'unknown'"),
             ("mq_type_confirmed", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("calibration_applied", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("calibration_mq_type", "VARCHAR(32)"),
+            ("calibration_baseline_adc", "FLOAT"),
             ("gas_relative_percent", "FLOAT"),
             ("risk_level", "VARCHAR(16)"),
             ("priority_score", "FLOAT"),
@@ -131,6 +135,16 @@ def migrate_schema(target_engine: Engine) -> None:
         conn.execute(
             text(
                 "CREATE INDEX IF NOT EXISTS ix_telemetry_is_synthetic ON telemetry (is_synthetic);"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_telemetry_data_provenance ON telemetry (data_provenance);"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE telemetry SET data_provenance = 'synthetic' WHERE is_synthetic = 1 AND data_provenance = 'unknown';"
             )
         )
         conn.execute(

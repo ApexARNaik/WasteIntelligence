@@ -50,6 +50,7 @@ class TelemetryIn(BaseModel):
     snr_db: float | None = Field(default=None)
     received_at: datetime | None = Field(default=None)
     is_synthetic: bool = Field(default=False)
+    data_provenance: Literal["real", "synthetic", "unknown"] | None = Field(default=None)
 
     @field_validator("bin_id")
     @classmethod
@@ -101,9 +102,15 @@ class TelemetryIn(BaseModel):
         return value.astimezone(timezone.utc)
 
     @model_validator(mode="after")
-    def ensure_received_at_present(self) -> "TelemetryIn":
+    def ensure_received_at_and_provenance(self) -> "TelemetryIn":
         if self.received_at is None:
             self.received_at = datetime.now(timezone.utc)
+        if self.is_synthetic:
+            self.data_provenance = "synthetic"
+        elif self.data_provenance is None:
+            self.data_provenance = "real"
+        elif self.data_provenance == "synthetic":
+            self.is_synthetic = True
         return self
 
 
@@ -131,7 +138,11 @@ class TelemetryOut(BaseModel):
     ingested_at: datetime
     payload_hash: str
     is_synthetic: bool = False
+    data_provenance: Literal["real", "synthetic", "unknown"] = "unknown"
     mq_type_confirmed: bool = False
+    calibration_applied: bool = False
+    calibration_mq_type: str | None = None
+    calibration_baseline_adc: float | None = None
     gas_relative_percent: float | None = None
     risk_level: str | None = None
     priority_score: float | None = None
@@ -223,9 +234,11 @@ class CollectionPrioritiesResponse(BaseModel):
 
 
 class RiskStatsResponse(BaseModel):
-    """Fleet-wide risk distribution across physical bins."""
+    """Live risk distribution across online physical bins, with offline bins reported separately."""
 
     total_physical_bins: int
+    online_bins: int = 0
+    offline_bins: int = 0
     low_risk_bins: int
     medium_risk_bins: int
     high_risk_bins: int

@@ -130,7 +130,9 @@ def test_safe_database_migration_preserves_existing_records(tmp_path) -> None:
             assert len(rows) == 1
             assert rows[0].packet_id == 7
             assert rows[0].is_synthetic is False
+            assert rows[0].data_provenance == "unknown"
             assert rows[0].mq_type_confirmed is False
+            assert rows[0].calibration_applied is False
             bins = session.query(Bin).order_by(Bin.bin_id).all()
             assert [b.bin_id for b in bins] == ["BIN_01", "BIN_02"]
     finally:
@@ -206,3 +208,74 @@ def test_mixed_naive_and_aware_date_filters_in_routes(
     )
     assert r2.status_code == 200
     assert r2.json()["total"] == 1
+
+
+def test_sensor_model_compatibility_enforced(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    now = datetime.now(timezone.utc)
+    with session_factory() as session:
+        save_bin_calibration(
+            session, "BIN_01", mq_type="MQ135", baseline_adc=500.0, direction=1
+        )
+        # Telemetry reports different MQ model (MQ2 != MQ135)
+        res = ingest_telemetry(
+            session,
+            TelemetryIn.model_validate(
+                {
+                    "bin_id": "BIN_01",
+                    "packet_id": 1,
+                    "uptime_ms": 10000,
+                    "fill_percent": 70.0,
+                    "temperature_c": 26.0,
+                    "humidity": 55.0,
+                    "mq_type": "MQ2",
+                    "gas_raw": 800,
+                }
+            ),
+            now=now,
+        )
+        row = session.get(Telemetry, res.telemetry_id)
+        assert row.calibration_applied is False
+        assert row.gas_relative_percent is None
+
+    r_risk = client.get("/api/bins/BIN_01/risk")
+    assert r_risk.status_code == 200
+    assert r_risk.json()["risk_level"] == "UNKNOWN"
+    assert r_risk.json()["calibration_available"] is False
+
+    r_prio = client.get("/api/bins/BIN_01/priority")
+    assert r_prio.status_code == 200
+    assert r_prio.json()["priority_level"] == "UNAVAILABLE"
+
+
+def test_synthetic_packet_does_not_suppress_real_packet_duplicate(
+    session_factory: sessionmaker[Session],
+) -> None:
+    now = datetime.now(timezone.utc)
+    base_pkt = {
+        "bin_id": "BIN_01",
+        "packet_id": 10,
+        "uptime_ms": 50000,
+        "distance_cm": 12.0,
+        "fill_percent": 75.0,
+        "temperature_c": 26.0,
+        "humidity": 60.0,
+        "mq_type": "MQ135",
+        "gas_raw": 700,
+    }
+    with session_factory() as session:
+        r_syn = ingest_telemetry(
+            session,
+            TelemetryIn.model_validate({**base_pkt, "is_synthetic": True}),
+            now=now,
+        )
+        r_real = ingest_telemetry(
+            session,
+            TelemetryIn.model_validate({**base_pkt, "is_synthetic": False}),
+            now=now,
+        )
+        assert r_syn.status == "inserted"
+        assert r_real.status == "inserted"
+        assert r_syn.telemetry_id != r_real.telemetry_id

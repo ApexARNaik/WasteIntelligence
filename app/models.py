@@ -142,9 +142,17 @@ class Telemetry(Base):
     is_synthetic: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, index=True
     )
+    data_provenance: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="unknown", index=True
+    )
     mq_type_confirmed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )
+    calibration_applied: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    calibration_mq_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    calibration_baseline_adc: Mapped[float | None] = mapped_column(Float, nullable=True)
     gas_relative_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
     risk_level: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
     priority_score: Mapped[float | None] = mapped_column(Float, nullable=True)

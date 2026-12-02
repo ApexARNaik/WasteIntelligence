@@ -46,7 +46,9 @@ def evaluate_bin_priority(
             evaluated_at=evaluated_at,
         )
 
-    gas_rel = compute_gas_relative_percent(telemetry.gas_raw, calibration)
+    gas_rel = compute_gas_relative_percent(
+        telemetry.gas_raw, calibration, telemetry_mq_type=telemetry.mq_type
+    )
 
     missing: list[str] = []
     fill_score: float | None = None

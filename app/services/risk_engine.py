@@ -10,7 +10,11 @@ from typing import Literal
 from app.config import RiskConfig, ThresholdPair
 from app.models import Bin, BinCalibration, Telemetry
 from app.schemas import RiskAssessmentOut
-from app.services.calibration import compute_gas_relative_percent, is_confirmed_mq_type
+from app.services.calibration import (
+    compute_gas_relative_percent,
+    is_calibration_compatible,
+    is_confirmed_mq_type,
+)
 
 RiskLevel = Literal["LOW", "MEDIUM", "HIGH", "UNKNOWN"]
 
@@ -92,20 +96,27 @@ def evaluate_bin_risk(
     """Evaluate decomposition risk for a bin using its telemetry and calibration."""
     evaluated_at = now or datetime.now(timezone.utc)
     mq_type = (
-        calibration.mq_type
-        if calibration is not None and calibration.mq_type is not None
-        else (telemetry.mq_type if telemetry is not None else bin_obj.mq_type)
+        telemetry.mq_type
+        if telemetry is not None
+        else (
+            calibration.mq_type
+            if calibration is not None and calibration.mq_type is not None
+            else bin_obj.mq_type
+        )
     )
-    mq_confirmed = (
-        calibration.mq_type_confirmed
-        if calibration is not None and calibration.mq_type is not None
-        else is_confirmed_mq_type(mq_type)
-    )
-    calibration_available = (
-        calibration is not None
-        and calibration.baseline_adc is not None
-        and calibration.baseline_adc > 0
-    )
+    mq_confirmed = is_confirmed_mq_type(mq_type)
+    if telemetry is not None:
+        calibration_available, compat_reason = is_calibration_compatible(
+            telemetry.mq_type, calibration
+        )
+    else:
+        calibration_available = (
+            calibration is not None
+            and calibration.baseline_adc is not None
+            and calibration.baseline_adc > 0
+            and calibration.mq_type_confirmed
+        )
+        compat_reason = None
 
     if telemetry is None:
         return RiskAssessmentOut(
@@ -124,13 +135,17 @@ def evaluate_bin_risk(
             is_stale=is_stale,
         )
 
-    gas_rel = compute_gas_relative_percent(telemetry.gas_raw, calibration)
+    gas_rel = compute_gas_relative_percent(
+        telemetry.gas_raw, calibration, telemetry_mq_type=telemetry.mq_type
+    )
     level, gas_sev, temp_sev, hum_sev, reasons = classify_risk_from_values(
         gas_relative_percent=gas_rel,
         temperature_c=telemetry.temperature_c,
         humidity=telemetry.humidity,
         risk_config=risk_config,
     )
+    if compat_reason is not None and compat_reason not in reasons:
+        reasons.append(compat_reason)
     if not mq_confirmed:
         reasons.append(f"MQ sensor identifier '{mq_type}' is unconfirmed")
     if is_stale:

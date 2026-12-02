@@ -202,5 +202,8 @@ def test_alert_creation_deduplication_and_auto_resolution(
 
     r_stats = client.get("/api/stats/risk")
     assert r_stats.status_code == 200
-    assert r_stats.json()["low_risk_bins"] == 1
-    assert r_stats.json()["unknown_risk_bins"] == 1
+    stats_body = r_stats.json()
+    assert stats_body["online_bins"] == 1
+    assert stats_body["offline_bins"] == 1
+    assert stats_body["low_risk_bins"] == 1
+    assert stats_body["unknown_risk_bins"] == 0

@@ -1,6 +1,7 @@
 """Model discovery, status reporting, and supplementary inference."""
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,8 @@ import numpy as np
 
 from app.config import get_settings, resolve_project_path
 from app.schemas import MLStatusResponse
+
+logger = logging.getLogger(__name__)
 
 
 def _scope_paths(scope: str, models_dir: str | Path | None, reports_dir: str | Path | None):
@@ -92,7 +95,15 @@ def predict_supplementary_risk(
     if not model_file.exists():
         return None, None
 
-    model = joblib.load(model_file)
-    X = np.array([[float(gas_relative_percent), float(temperature_c), float(humidity)]])
-    pred = str(model.predict(X)[0])
-    return pred, f"real:{prefer_model}"
+    try:
+        model = joblib.load(model_file)
+        X = np.array([[float(gas_relative_percent), float(temperature_c), float(humidity)]])
+        pred = str(model.predict(X)[0])
+        return pred, f"real:{prefer_model}"
+    except Exception as exc:
+        logger.warning(
+            "Failed to load or run supplementary ML model %s (nonfatal): %s",
+            model_file,
+            exc,
+        )
+        return None, None

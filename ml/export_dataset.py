@@ -11,8 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import RiskConfig, get_settings, load_risk_config, resolve_project_path
 from app.database import create_db_engine, create_session_factory
-from app.models import Bin, BinCalibration, Telemetry
-from app.services.calibration import compute_gas_relative_percent
+from app.models import Bin, Telemetry
 from app.services.risk_engine import classify_risk_from_values
 
 FEATURE_COLUMNS = ["gas_relative_percent", "temperature_c", "humidity"]
@@ -39,9 +38,6 @@ def export_real_dataset(
     and rows with missing temperature/humidity/gas readings.
     """
     cfg = risk_config or load_risk_config()
-    calibrations = {
-        c.bin_id: c for c in session.scalars(select(BinCalibration)).all()
-    }
     physical_bin_ids = set(
         session.scalars(select(Bin.bin_id).where(Bin.is_physical.is_(True))).all()
     )
@@ -52,9 +48,11 @@ def export_real_dataset(
 
     excluded = {
         "synthetic": 0,
+        "unknown_provenance": 0,
         "non_physical_bin": 0,
         "unconfirmed_mq": 0,
         "missing_calibration": 0,
+        "incompatible_calibration": 0,
         "missing_features": 0,
     }
     feats: list[list[float]] = []
@@ -62,8 +60,11 @@ def export_real_dataset(
     timestamps: list[str] = []
 
     for r in rows:
-        if r.is_synthetic:
+        if r.is_synthetic or r.data_provenance == "synthetic":
             excluded["synthetic"] += 1
+            continue
+        if r.data_provenance != "real":
+            excluded["unknown_provenance"] += 1
             continue
         if r.bin_id not in physical_bin_ids:
             excluded["non_physical_bin"] += 1
@@ -71,20 +72,20 @@ def export_real_dataset(
         if not r.mq_type_confirmed:
             excluded["unconfirmed_mq"] += 1
             continue
-
-        cal = calibrations.get(r.bin_id)
-        gas_rel = (
-            r.gas_relative_percent
-            if r.gas_relative_percent is not None
-            else compute_gas_relative_percent(r.gas_raw, cal)
-        )
-        if gas_rel is None:
+        if not r.calibration_applied or r.gas_relative_percent is None:
             excluded["missing_calibration"] += 1
+            continue
+        if (
+            not r.calibration_mq_type
+            or r.calibration_mq_type.strip().upper() != r.mq_type.strip().upper()
+        ):
+            excluded["incompatible_calibration"] += 1
             continue
         if r.temperature_c is None or r.humidity is None:
             excluded["missing_features"] += 1
             continue
 
+        gas_rel = r.gas_relative_percent
         risk_level, _, _, _, _ = classify_risk_from_values(
             gas_relative_percent=gas_rel,
             temperature_c=r.temperature_c,

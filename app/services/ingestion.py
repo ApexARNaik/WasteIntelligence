@@ -38,7 +38,8 @@ class IngestionResult:
 
 
 def compute_payload_hash(telemetry: TelemetryIn) -> str:
-    """Compute a canonical SHA-256 hash excluding transport metadata."""
+    """Compute a canonical SHA-256 hash excluding transport metadata, including provenance."""
+    provenance = "synthetic" if telemetry.is_synthetic else (telemetry.data_provenance or "real")
     canonical = {
         "bin_id": telemetry.bin_id,
         "packet_id": telemetry.packet_id,
@@ -49,6 +50,7 @@ def compute_payload_hash(telemetry: TelemetryIn) -> str:
         "humidity": telemetry.humidity,
         "mq_type": telemetry.mq_type,
         "gas_raw": telemetry.gas_raw,
+        "data_provenance": provenance,
     }
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"
@@ -73,6 +75,7 @@ def ingest_telemetry(
     if bin_obj is None:
         raise UnknownBinError(f"Unregistered bin_id: {telemetry.bin_id}")
 
+    provenance = "synthetic" if telemetry.is_synthetic else (telemetry.data_provenance or "real")
     payload_hash = compute_payload_hash(telemetry)
     window_start = ingested_at - timedelta(seconds=duplicate_window_seconds)
 
@@ -81,6 +84,7 @@ def ingest_telemetry(
         .where(
             Telemetry.bin_id == telemetry.bin_id,
             Telemetry.payload_hash == payload_hash,
+            Telemetry.data_provenance == provenance,
             Telemetry.ingested_at >= window_start,
         )
         .limit(1)
@@ -120,6 +124,7 @@ def ingest_telemetry(
         ingested_at=ingested_at,
         payload_hash=payload_hash,
         is_synthetic=telemetry.is_synthetic,
+        data_provenance=provenance,
         mq_type_confirmed=mq_confirmed,
     )
 
@@ -155,7 +160,11 @@ def ingest_telemetry(
                     is_offline=False,
                     now=ingested_at,
                 )
-                record.gas_relative_percent = risk.gas_relative_percent
+                if risk.calibration_available and calibration is not None:
+                    record.calibration_applied = True
+                    record.calibration_mq_type = calibration.mq_type
+                    record.calibration_baseline_adc = calibration.baseline_adc
+                    record.gas_relative_percent = risk.gas_relative_percent
                 record.risk_level = risk.risk_level
                 record.priority_score = priority.priority_score
 

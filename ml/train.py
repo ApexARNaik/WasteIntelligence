@@ -67,6 +67,10 @@ def train_and_evaluate(
     random_state: int = 42,
 ) -> TrainingArtifacts:
     """Split chronologically, train RF & ANN, persist via joblib, and evaluate."""
+    if getattr(bundle, "is_synthetic_demo", False) and scope == "real":
+        raise ValueError(
+            "Refusing to save a synthetic demonstration DatasetBundle under scope='real'"
+        )
     split = chronological_train_test_split(bundle)
 
     settings = get_settings()
