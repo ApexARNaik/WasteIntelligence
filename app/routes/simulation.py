@@ -169,51 +169,19 @@ def update_simulation_settings(
 def update_simulated_bin(
     bin_id: str,
     payload: SimulatedBinUpdateIn,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
+    request: Request,
 ) -> SimulatedBinOut:
     """Manually adjust a simulated bin's fill, gas, environment, or trigger high risk."""
-    sb = db.scalar(select(SimulatedBin).where(SimulatedBin.bin_id == bin_id))
-    if sb is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Simulated bin '{bin_id}' not found",
+    engine = _get_engine(request)
+    try:
+        sb = engine.update_simulated_bin(
+            bin_id,
+            fill_percent=payload.fill_percent,
+            gas_relative_percent=payload.gas_relative_percent,
+            temperature_c=payload.temperature_c,
+            humidity=payload.humidity,
+            trigger_high_risk=payload.trigger_high_risk,
         )
-
-    risk_cfg = load_risk_config(settings.risk_config_path)
-    now = datetime.now(timezone.utc)
-
-    if payload.trigger_high_risk:
-        sb.fill_percent = 88.0 if payload.fill_percent is None else payload.fill_percent
-        sb.gas_relative_percent = (
-            65.0
-            if payload.gas_relative_percent is None
-            else payload.gas_relative_percent
-        )
-        sb.temperature_c = 36.0 if payload.temperature_c is None else payload.temperature_c
-        sb.humidity = 82.0 if payload.humidity is None else payload.humidity
-    else:
-        if payload.fill_percent is not None:
-            sb.fill_percent = payload.fill_percent
-        if payload.gas_relative_percent is not None:
-            sb.gas_relative_percent = payload.gas_relative_percent
-        if payload.temperature_c is not None:
-            sb.temperature_c = payload.temperature_c
-        if payload.humidity is not None:
-            sb.humidity = payload.humidity
-
-    risk_lvl, prio_score, prio_lvl = _compute_simulated_metrics(
-        sb.fill_percent,
-        sb.gas_relative_percent,
-        sb.temperature_c,
-        sb.humidity,
-        risk_cfg,
-    )
-    sb.risk_level = risk_lvl
-    sb.priority_score = prio_score
-    sb.priority_level = prio_lvl
-    sb.updated_at = now
-    sync_simulated_alerts(db, sb, risk_cfg, now)
-    db.commit()
-    db.refresh(sb)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return SimulatedBinOut.model_validate(sb)

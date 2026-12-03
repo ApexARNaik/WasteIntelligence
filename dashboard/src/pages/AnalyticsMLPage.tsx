@@ -268,6 +268,13 @@ export function AnalyticsMLPage({ data }: AnalyticsMLPageProps) {
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {ml.active_model_scope === "demo" && (
+              <div className="banner banner-warn">
+                <strong>Synthetic Demonstration Results:</strong> The metrics below were
+                generated from an isolated synthetic demonstration dataset (not real sensor
+                measurements) and do not validate real-world performance.
+              </div>
+            )}
             <div style={{ fontSize: 13 }}>
               Active evaluation scope:{" "}
               <span

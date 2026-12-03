@@ -23,8 +23,11 @@ from app.models import (
     SimulatedBin,
     SimulatedTruck,
 )
-from app.services.collection_service import check_physical_telemetry_emptied
-from app.services.fleet_service import dispatch_truck
+from app.services.collection_service import (
+    check_physical_telemetry_emptied,
+    confirm_physical_collection,
+)
+from app.services.fleet_service import build_unified_queue, dispatch_truck
 from app.services.priority_engine import clamp
 from app.services.risk_engine import classify_risk_from_values
 from app.services.routing import RoadGraph
@@ -371,13 +374,28 @@ class SimulationEngine:
     def reset(self) -> None:
         """Reset ONLY simulated entities back to initial seeded state.
 
-        Never modifies physical bins, physical telemetry, calibrations,
-        physical alerts, or physical collection history.
+        Safely cancels unfinished physical collection events so they do not
+        block future dispatch, while preserving all physical telemetry,
+        calibrations, alerts, and completed collection history.
         """
+        now = datetime.now(timezone.utc)
         with self._lock, self._session_factory() as session:
             self._running = False
             self._tick_count = 0
             self._rng = random.Random(self._sim_cfg.seed)
+
+            unfinished_physical = session.scalars(
+                select(CollectionEvent).where(
+                    CollectionEvent.bin_type == "physical",
+                    CollectionEvent.status.in_(
+                        ("dispatched", "en_route", "collecting", "awaiting_manual_collection")
+                    ),
+                )
+            ).all()
+            for ev in unfinished_physical:
+                ev.status = "cancelled"
+                ev.completion_at = now
+                ev.notes = "Cancelled due to simulation reset."
 
             session.execute(delete(SimulatedAlert))
             session.execute(delete(SimulatedTruck))
@@ -387,6 +405,87 @@ class SimulationEngine:
             )
             session.commit()
             self._seed_entities(session)
+
+    def manual_dispatch(
+        self, *, bin_id: str | None = None, truck_id: str | None = None
+    ) -> CollectionEvent | None:
+        """Thread-safe manual truck dispatch coordinated with simulation ticks."""
+        with self._lock, self._session_factory() as session:
+            risk_cfg = load_risk_config(self._settings.risk_config_path)
+            return dispatch_truck(
+                session,
+                sim_cfg=self._sim_cfg,
+                risk_cfg=risk_cfg,
+                offline_timeout_seconds=self._settings.bin_offline_timeout_seconds,
+                bin_id=bin_id,
+                truck_id=truck_id,
+                min_priority_score=0.0,
+            )
+
+    def confirm_physical_event(
+        self, event_id: int, *, notes: str | None = None
+    ) -> CollectionEvent:
+        """Thread-safe manual physical collection confirmation."""
+        with self._lock, self._session_factory() as session:
+            return confirm_physical_collection(
+                session,
+                event_id=event_id,
+                offline_timeout_seconds=self._settings.bin_offline_timeout_seconds,
+                sim_cfg=self._sim_cfg,
+                notes=notes,
+            )
+
+    def update_simulated_bin(
+        self,
+        bin_id: str,
+        *,
+        fill_percent: float | None = None,
+        gas_relative_percent: float | None = None,
+        temperature_c: float | None = None,
+        humidity: float | None = None,
+        trigger_high_risk: bool = False,
+    ) -> SimulatedBin:
+        """Thread-safe manual update of a simulated bin."""
+        with self._lock, self._session_factory() as session:
+            sb = session.scalar(select(SimulatedBin).where(SimulatedBin.bin_id == bin_id))
+            if sb is None:
+                raise LookupError(f"Simulated bin '{bin_id}' not found")
+
+            risk_cfg = load_risk_config(self._settings.risk_config_path)
+            now = datetime.now(timezone.utc)
+
+            if trigger_high_risk:
+                sb.fill_percent = 88.0 if fill_percent is None else fill_percent
+                sb.gas_relative_percent = (
+                    65.0 if gas_relative_percent is None else gas_relative_percent
+                )
+                sb.temperature_c = 36.0 if temperature_c is None else temperature_c
+                sb.humidity = 82.0 if humidity is None else humidity
+            else:
+                if fill_percent is not None:
+                    sb.fill_percent = fill_percent
+                if gas_relative_percent is not None:
+                    sb.gas_relative_percent = gas_relative_percent
+                if temperature_c is not None:
+                    sb.temperature_c = temperature_c
+                if humidity is not None:
+                    sb.humidity = humidity
+
+            risk_lvl, prio_score, prio_lvl = _compute_simulated_metrics(
+                sb.fill_percent,
+                sb.gas_relative_percent,
+                sb.temperature_c,
+                sb.humidity,
+                risk_cfg,
+            )
+            sb.risk_level = risk_lvl
+            sb.priority_score = prio_score
+            sb.priority_level = prio_lvl
+            sb.updated_at = now
+            sync_simulated_alerts(session, sb, risk_cfg, now)
+            session.commit()
+            session.refresh(sb)
+            return sb
 
     def step(self, dt_seconds: float | None = None) -> None:
         """Advance simulated bins, trucks, and auto-dispatch by one deterministic tick."""
@@ -457,6 +556,58 @@ class SimulationEngine:
                     )
                     if ev is None:
                         break
+
+                # If any loaded IDLE truck lacks remaining capacity for remaining eligible bins,
+                # return it to the depot for unloading.
+                self._return_loaded_trucks_if_needed(session, risk_cfg, now)
+
+    def _return_loaded_trucks_if_needed(
+        self, session: Session, risk_cfg: RiskConfig, now: datetime
+    ) -> None:
+        """Return loaded IDLE trucks to depot if they cannot fit any eligible target."""
+        loaded_idle = session.scalars(
+            select(SimulatedTruck).where(
+                SimulatedTruck.state == "IDLE",
+                SimulatedTruck.current_load > 0.0,
+            )
+        ).all()
+        if not loaded_idle:
+            return
+
+        queue = build_unified_queue(
+            session,
+            sim_cfg=self._sim_cfg,
+            risk_cfg=risk_cfg,
+            offline_timeout_seconds=self._settings.bin_offline_timeout_seconds,
+            now=now,
+        )
+        eligible_fills = [
+            (q.fill_percent if q.fill_percent is not None else 50.0)
+            for q in queue
+            if q.eligible_for_dispatch
+            and q.priority_score is not None
+            and q.priority_score >= risk_cfg.priority_thresholds.medium
+        ]
+        if not eligible_fills:
+            return
+
+        min_needed = min(eligible_fills)
+        graph = RoadGraph(self._sim_cfg.road_network)
+        changed = False
+        for truck in loaded_idle:
+            remaining = truck.capacity - truck.current_load
+            if remaining < min_needed or remaining <= 1e-6:
+                waypoints, _ = graph.shortest_path(
+                    truck.current_node_id, self._sim_cfg.depot.node_id
+                )
+                truck.state = "RETURNING"
+                truck.route_json = json.dumps([w.model_dump() for w in waypoints])
+                truck.route_index = 0
+                truck.segment_progress = 0.0
+                truck.updated_at = now
+                changed = True
+        if changed:
+            session.commit()
 
     def _advance_trucks(
         self,
@@ -577,13 +728,21 @@ class SimulationEngine:
             else None
         )
 
-        collected_fill = 0.0
+        collected_qty = 0.0
+        fill_after: float | None = None
+        remaining_capacity = max(0.0, truck.capacity - truck.current_load)
         if bin_id is not None:
             sb = session.scalar(select(SimulatedBin).where(SimulatedBin.bin_id == bin_id))
             if sb is not None:
-                collected_fill = sb.fill_percent
-                sb.fill_percent = 2.0
-                sb.gas_relative_percent = round(max(0.0, sb.gas_relative_percent * 0.25), 2)
+                # Conservation of waste: never collect more than remaining truck capacity,
+                # and never silently discard excess waste via clamping.
+                collected_qty = round(min(sb.fill_percent, remaining_capacity), 2)
+                sb.fill_percent = round(max(0.0, sb.fill_percent - collected_qty), 2)
+                fill_after = sb.fill_percent
+                if sb.fill_percent < 10.0:
+                    sb.gas_relative_percent = round(
+                        max(0.0, sb.gas_relative_percent * 0.25), 2
+                    )
                 sb.last_collection_at = now
                 risk_lvl, prio_score, prio_lvl = _compute_simulated_metrics(
                     sb.fill_percent,
@@ -602,15 +761,19 @@ class SimulationEngine:
             ev.status = "completed"
             ev.completion_method = "simulated_auto"
             ev.completion_at = now
-            ev.fill_after = 2.0
+            ev.fill_after = fill_after
 
-        truck.current_load = round(min(truck.capacity, truck.current_load + collected_fill), 2)
-        truck.collection_count += 1
+        truck.current_load = round(truck.current_load + collected_qty, 2)
+        if collected_qty > 0.0:
+            truck.collection_count += 1
         truck.assigned_bin_id = None
         truck.assigned_event_id = None
         truck.updated_at = now
 
-        if truck.current_load >= truck.capacity * self._sim_cfg.depot_return_load_ratio:
+        if (
+            truck.current_load >= truck.capacity * self._sim_cfg.depot_return_load_ratio
+            or (truck.capacity - truck.current_load) <= 1e-6
+        ):
             waypoints, _ = graph.shortest_path(
                 truck.current_node_id, self._sim_cfg.depot.node_id
             )

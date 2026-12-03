@@ -85,6 +85,11 @@ def confirm_physical_collection(
         raise ValueError("Manual confirmation is only applicable to physical bin events")
     if event.status == "completed":
         return event
+    if event.status != "awaiting_manual_collection":
+        raise ValueError(
+            f"Collection event {event_id} cannot be confirmed in status '{event.status}' "
+            "(must be 'awaiting_manual_collection')"
+        )
 
     bin_obj = session.scalar(
         select(Bin).options(joinedload(Bin.latest_telemetry)).where(Bin.bin_id == event.bin_id)
@@ -115,9 +120,14 @@ def check_physical_telemetry_emptied(
     *,
     offline_timeout_seconds: int,
     sim_cfg: SimulationConfig,
+    min_consecutive_readings: int = 3,
+    min_fill_drop_percent: float = 20.0,
+    max_post_collection_fill_percent: float = 35.0,
     now: datetime | None = None,
 ) -> list[CollectionEvent]:
-    """Detect sustained decrease in real fill_percent as evidence of physical emptying."""
+    """Detect sustained decrease across >=3 distinct consecutive real readings after arrival."""
+    from app.models import Telemetry
+
     ref_now = now or datetime.now(timezone.utc)
     pending = session.scalars(
         select(CollectionEvent).where(
@@ -130,35 +140,60 @@ def check_physical_telemetry_emptied(
 
     completed: list[CollectionEvent] = []
     for event in pending:
-        bin_obj = session.scalar(
-            select(Bin)
-            .options(joinedload(Bin.latest_telemetry))
-            .where(Bin.bin_id == event.bin_id)
-        )
-        if bin_obj is None or bin_obj.latest_telemetry is None:
+        if event.arrival_at is None or event.fill_before is None:
+            continue
+
+        bin_obj = session.scalar(select(Bin).where(Bin.bin_id == event.bin_id))
+        if bin_obj is None:
             continue
         status = compute_bin_status(
             bin_obj.last_seen_at, offline_timeout_seconds, now=ref_now
         )
         if status != "online":
             continue
-        latest_fill = bin_obj.latest_telemetry.fill_percent
-        if latest_fill is None or event.fill_before is None:
-            continue
-        # Only detect emptying if real telemetry arrived after arrival and shows >=20% drop to <=35%
-        seen_at = bin_obj.last_seen_at
-        if seen_at is not None and event.arrival_at is not None and seen_at < event.arrival_at:
-            continue
-        if (event.fill_before - latest_fill) >= 20.0 and latest_fill <= 35.0:
-            event.status = "completed"
-            event.completion_method = "telemetry_detected"
-            event.completion_at = ref_now
-            event.fill_after = latest_fill
-            event.notes = (
-                f"Detected real fill drop from {event.fill_before:.1f}% to {latest_fill:.1f}%."
+
+        # Query recent valid, real, non-synthetic telemetry received strictly after arrival
+        recent_rows = session.scalars(
+            select(Telemetry)
+            .where(
+                Telemetry.bin_id == event.bin_id,
+                Telemetry.is_synthetic.is_(False),
+                Telemetry.data_provenance == "real",
+                Telemetry.fill_percent.is_not(None),
+                Telemetry.ingested_at > event.arrival_at,
             )
-            _release_truck_after_physical_confirmation(session, event, sim_cfg, ref_now)
-            completed.append(event)
+            .order_by(Telemetry.ingested_at.desc(), Telemetry.id.desc())
+            .limit(min_consecutive_readings)
+        ).all()
+
+        if len(recent_rows) < min_consecutive_readings:
+            continue
+
+        # Ensure all 3 are distinct records and all satisfy drop & post-collection thresholds
+        distinct_ids = {r.id for r in recent_rows}
+        if len(distinct_ids) < min_consecutive_readings:
+            continue
+
+        all_emptied = all(
+            r.fill_percent is not None
+            and (event.fill_before - r.fill_percent) >= min_fill_drop_percent
+            and r.fill_percent <= max_post_collection_fill_percent
+            for r in recent_rows
+        )
+        if not all_emptied:
+            continue
+
+        latest_fill = recent_rows[0].fill_percent
+        event.status = "completed"
+        event.completion_method = "telemetry_detected"
+        event.completion_at = ref_now
+        event.fill_after = latest_fill
+        event.notes = (
+            f"Detected sustained real fill drop across {min_consecutive_readings} consecutive "
+            f"readings (from {event.fill_before:.1f}% to {latest_fill:.1f}%)."
+        )
+        _release_truck_after_physical_confirmation(session, event, sim_cfg, ref_now)
+        completed.append(event)
 
     if completed:
         session.commit()

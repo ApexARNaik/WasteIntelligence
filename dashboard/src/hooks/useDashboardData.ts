@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type {
   AlertOut,
@@ -53,8 +53,13 @@ export function useDashboardData(pollMs = 3000) {
   const [loading, setLoading] = useState<boolean>(true);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const inFlightRef = useRef<boolean>(false);
 
   const refresh = useCallback(async () => {
+    if (inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
     try {
       const [
         health,
@@ -121,6 +126,7 @@ export function useDashboardData(pollMs = 3000) {
         err instanceof Error ? err.message : "Unable to reach FastAPI backend";
       setBackendError(message);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }, []);

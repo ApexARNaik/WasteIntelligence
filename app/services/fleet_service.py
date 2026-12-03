@@ -254,8 +254,9 @@ def dispatch_truck(
 
     est_fill = target.fill_percent if target.fill_percent is not None else 50.0
     capable_trucks = [
-        t for t in available_trucks if (t.capacity - t.current_load) >= min(est_fill, 1.0)
-        and t.current_load < t.capacity
+        t
+        for t in available_trucks
+        if (t.capacity - t.current_load) >= est_fill and (t.capacity - t.current_load) > 0.0
     ]
     if not capable_trucks:
         return None

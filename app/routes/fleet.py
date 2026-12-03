@@ -26,8 +26,6 @@ def list_trucks(db: Session = Depends(get_db)) -> list[SimulatedTruckOut]:
 def manual_dispatch(
     payload: DispatchRequestIn,
     request: Request,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
 ) -> CollectionEventOut:
     """Manually dispatch an available truck to a target or highest-priority eligible bin."""
     engine = getattr(request.app.state, "simulation_engine", None)
@@ -36,17 +34,11 @@ def manual_dispatch(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Simulation engine is not initialized",
         )
-    risk_cfg = load_risk_config(settings.risk_config_path)
 
     try:
-        event = dispatch_truck(
-            db,
-            sim_cfg=engine.sim_config,
-            risk_cfg=risk_cfg,
-            offline_timeout_seconds=settings.bin_offline_timeout_seconds,
+        event = engine.manual_dispatch(
             bin_id=payload.bin_id,
             truck_id=payload.truck_id,
-            min_priority_score=0.0,
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -56,6 +48,6 @@ def manual_dispatch(
     if event is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="No available truck or eligible target bin for dispatch",
+            detail="No available truck with sufficient capacity or eligible target bin for dispatch",
         )
     return CollectionEventOut.model_validate(event)

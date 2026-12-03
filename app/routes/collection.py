@@ -78,8 +78,6 @@ def confirm_collection_event(
     event_id: int,
     payload: CollectionConfirmIn,
     request: Request,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
 ) -> CollectionEventOut:
     """Confirm manual emptying of a physical bin without fabricating telemetry."""
     engine = getattr(request.app.state, "simulation_engine", None)
@@ -89,17 +87,14 @@ def confirm_collection_event(
             detail="Simulation engine is not initialized",
         )
     try:
-        ev = confirm_physical_collection(
-            db,
+        ev = engine.confirm_physical_event(
             event_id=event_id,
-            offline_timeout_seconds=settings.bin_offline_timeout_seconds,
-            sim_cfg=engine.sim_config,
             notes=payload.notes,
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return CollectionEventOut.model_validate(ev)
 
 

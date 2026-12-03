@@ -1,5 +1,6 @@
 """Tests for Stage 8-9 simulation engine, Dijkstra routing, fleet dispatch, and collection."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
@@ -272,8 +273,10 @@ def test_physical_collection_awaiting_manual_and_telemetry_detection(
     for _ in range(10):
         sim_engine.step(dt_seconds=1.0)
 
-    # Real sensor reports emptied bin (fill drops from 85% to 8%)
+    # Real sensor reports emptied bin: must require 3 distinct consecutive valid real readings
+    t_after = datetime.now(timezone.utc) + timedelta(seconds=1)
     with session_factory() as session:
+        # 1st real reading + synthetic reading + unknown provenance reading -> NOT enough
         ingest_telemetry(
             session,
             TelemetryIn.model_validate(
@@ -288,7 +291,81 @@ def test_physical_collection_awaiting_manual_and_telemetry_detection(
                     "gas_raw": 520,
                 }
             ),
-            now=datetime.now(timezone.utc) + timedelta(seconds=1),
+            now=t_after,
+        )
+        ingest_telemetry(
+            session,
+            TelemetryIn.model_validate(
+                {
+                    "bin_id": "BIN_01",
+                    "packet_id": 3,
+                    "uptime_ms": 30000,
+                    "fill_percent": 5.0,
+                    "temperature_c": 26.0,
+                    "humidity": 55.0,
+                    "mq_type": "MQ135",
+                    "gas_raw": 510,
+                    "is_synthetic": True,
+                }
+            ),
+            now=t_after + timedelta(seconds=1),
+        )
+        ingest_telemetry(
+            session,
+            TelemetryIn.model_validate(
+                {
+                    "bin_id": "BIN_01",
+                    "packet_id": 4,
+                    "uptime_ms": 40000,
+                    "fill_percent": 5.0,
+                    "temperature_c": 26.0,
+                    "humidity": 55.0,
+                    "mq_type": "MQ135",
+                    "gas_raw": 510,
+                    "data_provenance": "unknown",
+                }
+            ),
+            now=t_after + timedelta(seconds=2),
+        )
+    sim_engine.step(dt_seconds=1.0)
+    ev2 = next(
+        e for e in client.get("/api/collection/events").json() if e["id"] == ev2_id
+    )
+    assert ev2["status"] == "awaiting_manual_collection"
+
+    # 2nd and 3rd distinct valid real readings -> completes!
+    with session_factory() as session:
+        ingest_telemetry(
+            session,
+            TelemetryIn.model_validate(
+                {
+                    "bin_id": "BIN_01",
+                    "packet_id": 5,
+                    "uptime_ms": 50000,
+                    "fill_percent": 7.5,
+                    "temperature_c": 26.0,
+                    "humidity": 55.0,
+                    "mq_type": "MQ135",
+                    "gas_raw": 515,
+                }
+            ),
+            now=t_after + timedelta(seconds=3),
+        )
+        ingest_telemetry(
+            session,
+            TelemetryIn.model_validate(
+                {
+                    "bin_id": "BIN_01",
+                    "packet_id": 6,
+                    "uptime_ms": 60000,
+                    "fill_percent": 7.0,
+                    "temperature_c": 26.0,
+                    "humidity": 55.0,
+                    "mq_type": "MQ135",
+                    "gas_raw": 512,
+                }
+            ),
+            now=t_after + timedelta(seconds=4),
         )
     sim_engine.step(dt_seconds=1.0)
     ev2 = next(
@@ -296,7 +373,7 @@ def test_physical_collection_awaiting_manual_and_telemetry_detection(
     )
     assert ev2["status"] == "completed"
     assert ev2["completion_method"] == "telemetry_detected"
-    assert ev2["fill_after"] == 8.0
+    assert ev2["fill_after"] == 7.0
 
 
 def test_simulation_api_validation_and_lifecycle_cleanup(client: TestClient) -> None:
@@ -311,3 +388,197 @@ def test_simulation_api_validation_and_lifecycle_cleanup(client: TestClient) -> 
     sim_engine: SimulationEngine = client.app.state.simulation_engine  # type: ignore[attr-defined]
     sim_engine.stop_background_loop()
     assert sim_engine.running is False
+
+
+def test_insufficient_capacity_and_waste_conservation(
+    test_settings: Settings,
+    db_engine,
+    session_factory: sessionmaker[Session],
+) -> None:
+    sim = SimulationEngine(test_settings, session_factory)
+    sim.initialize()
+    sim.update_settings(speed=5.0, auto_dispatch=False)
+    sim_cfg = load_simulation_config()
+    risk_cfg = load_risk_config()
+
+    # Load TRUCK_01 to 150/200 (remaining = 50), and set SIM_01 fill=80
+    with session_factory() as session:
+        t1 = session.query(SimulatedTruck).filter(SimulatedTruck.truck_id == "TRUCK_01").one()
+        t1.current_load = 150.0
+        sb1 = session.query(SimulatedBin).filter(SimulatedBin.bin_id == "SIM_01").one()
+        sb1.fill_percent = 80.0
+        session.commit()
+
+        # Dispatching TRUCK_01 (remaining 50) to SIM_01 (fill 80) must return None
+        ev = dispatch_truck(
+            session,
+            sim_cfg=sim_cfg,
+            risk_cfg=risk_cfg,
+            offline_timeout_seconds=35,
+            bin_id="SIM_01",
+            truck_id="TRUCK_01",
+        )
+        assert ev is None
+
+        # Now dispatch TRUCK_01 when SIM_01 fill=40 (fits in remaining 50),
+        # then simulate bin fill rising to 75 while TRUCK_01 is en route.
+        sb1.fill_percent = 40.0
+        session.commit()
+        ev2 = dispatch_truck(
+            session,
+            sim_cfg=sim_cfg,
+            risk_cfg=risk_cfg,
+            offline_timeout_seconds=35,
+            bin_id="SIM_01",
+            truck_id="TRUCK_01",
+        )
+        assert ev2 is not None
+        sb1.fill_percent = 75.0
+        session.commit()
+
+    # Step until TRUCK_01 completes collection (freeze bin growth by pausing bin status)
+    with session_factory() as session:
+        sb1 = session.query(SimulatedBin).filter(SimulatedBin.bin_id == "SIM_01").one()
+        sb1.simulation_status = "paused"
+        session.commit()
+
+    for _ in range(10):
+        sim.step(dt_seconds=1.0)
+        with session_factory() as session:
+            t1 = session.query(SimulatedTruck).filter(SimulatedTruck.truck_id == "TRUCK_01").one()
+            if t1.collection_count == 1:
+                break
+
+    with session_factory() as session:
+        sb1 = session.query(SimulatedBin).filter(SimulatedBin.bin_id == "SIM_01").one()
+        t1 = session.query(SimulatedTruck).filter(SimulatedTruck.truck_id == "TRUCK_01").one()
+        # Exact waste conservation: remaining capacity was 50, bin had 75 -> 50 collected, 25 remains!
+        assert t1.current_load == 200.0
+        assert sb1.fill_percent == 25.0
+
+
+def test_concurrent_dispatch_and_lock_coordination(
+    test_settings: Settings,
+    db_engine,
+    session_factory: sessionmaker[Session],
+) -> None:
+    sim = SimulationEngine(test_settings, session_factory)
+    sim.initialize()
+
+    def _try_dispatch():
+        return sim.manual_dispatch(bin_id="SIM_06")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(_try_dispatch) for _ in range(4)]
+
+    successes = 0
+    conflicts = 0
+    for f in futures:
+        try:
+            if f.result() is not None:
+                successes += 1
+        except ValueError:
+            conflicts += 1
+
+    assert successes == 1
+    assert conflicts == 3
+
+
+def test_reset_during_active_physical_collection_and_confirmation_guards(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    now = datetime.now(timezone.utc)
+    with session_factory() as session:
+        save_bin_calibration(
+            session, "BIN_01", mq_type="MQ135", baseline_adc=500.0, direction=1
+        )
+        ingest_telemetry(
+            session,
+            TelemetryIn.model_validate(
+                {
+                    "bin_id": "BIN_01",
+                    "packet_id": 1,
+                    "uptime_ms": 10000,
+                    "fill_percent": 85.0,
+                    "temperature_c": 27.0,
+                    "humidity": 60.0,
+                    "mq_type": "MQ135",
+                    "gas_raw": 650,
+                }
+            ),
+            now=now,
+        )
+
+    r_disp = client.post(
+        "/api/fleet/dispatch", json={"bin_id": "BIN_01", "truck_id": "TRUCK_01"}
+    )
+    assert r_disp.status_code == 200
+    ev_id = r_disp.json()["id"]
+
+    # Premature confirmation while EN_ROUTE must be rejected (409)
+    assert client.post(f"/api/collection/events/{ev_id}/confirm", json={}).status_code == 409
+
+    # Reset simulation during active physical collection -> event cancelled, physical data preserved
+    r_reset = client.post("/api/simulation/reset")
+    assert r_reset.status_code == 200
+
+    ev_after = next(
+        e for e in client.get("/api/collection/events").json() if e["id"] == ev_id
+    )
+    assert ev_after["status"] == "cancelled"
+
+    # Confirming cancelled event must be rejected (409)
+    assert client.post(f"/api/collection/events/{ev_id}/confirm", json={}).status_code == 409
+
+    # Future dispatch to BIN_01 is NOT blocked
+    r_disp2 = client.post(
+        "/api/fleet/dispatch", json={"bin_id": "BIN_01", "truck_id": "TRUCK_01"}
+    )
+    assert r_disp2.status_code == 200
+    ev2_id = r_disp2.json()["id"]
+
+    sim_engine: SimulationEngine = client.app.state.simulation_engine  # type: ignore[attr-defined]
+    sim_engine.update_settings(speed=5.0, auto_dispatch=False)
+    for _ in range(10):
+        sim_engine.step(dt_seconds=1.0)
+
+    # First confirmation succeeds; repeated confirmation is idempotent
+    r_c1 = client.post(f"/api/collection/events/{ev2_id}/confirm", json={})
+    assert r_c1.status_code == 200
+    comp_at = r_c1.json()["completion_at"]
+
+    r_c2 = client.post(f"/api/collection/events/{ev2_id}/confirm", json={})
+    assert r_c2.status_code == 200
+    assert r_c2.json()["completion_at"] == comp_at
+
+
+def test_complete_software_only_simulation_lifecycle(
+    test_settings: Settings,
+    db_engine,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """End-to-end: high priority -> auto-dispatch -> travel -> arrive -> collect -> return/depot."""
+    sim = SimulationEngine(test_settings, session_factory)
+    sim.initialize()
+    sim.update_settings(speed=4.0, auto_dispatch=True)
+    sim.update_simulated_bin("SIM_01", trigger_high_risk=True)
+
+    # Run ticks until SIM_01 is collected and a truck completes >= 1 mission
+    collected = False
+    for _ in range(30):
+        sim.step(dt_seconds=1.0)
+        with session_factory() as session:
+            ev = (
+                session.query(CollectionEvent)
+                .filter(CollectionEvent.bin_id == "SIM_01", CollectionEvent.status == "completed")
+                .first()
+            )
+            if ev is not None:
+                collected = True
+                assert ev.completion_method == "simulated_auto"
+                assert ev.fill_before is not None and ev.fill_after is not None
+                assert ev.fill_after < ev.fill_before
+                break
+
+    assert collected is True
