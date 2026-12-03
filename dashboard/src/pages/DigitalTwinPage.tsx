@@ -1,17 +1,22 @@
-import { useState } from "react";
-import { Pause, Play, RotateCcw, Send, Zap } from "lucide-react";
+import { useMemo, useState } from "react";
+import { CheckCircle2, Pause, Play, RotateCcw, Send, Truck, Zap } from "lucide-react";
 import { api } from "../api/client";
 import { CityTwinMap, type SelectedMapBin } from "../components/CityTwinMap";
 import { PriorityBadge, RiskBadge } from "../components/StatusBadges";
-import { formatNullableNumber, formatTimestamp } from "../utils/format";
 import type { DashboardSnapshot } from "../hooks/useDashboardData";
+import {
+  formatCollectionStatus,
+  formatNullableNumber,
+  formatTimestamp,
+  formatTruckState,
+} from "../utils/format";
 
-interface DigitalTwinPageProps {
+interface SmartCityPageProps {
   data: DashboardSnapshot;
   onRefresh: () => Promise<void>;
 }
 
-export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
+export function SmartCityPage({ data, onRefresh }: SmartCityPageProps) {
   const [selected, setSelected] = useState<SelectedMapBin | null>({
     kind: "simulated",
     binId: "SIM_06",
@@ -21,8 +26,57 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
   const [actionErr, setActionErr] = useState<string | null>(null);
 
   const sim = data.simulation;
+  const activityItems = useMemo(() => {
+    const items: { id: string; text: string; time: string }[] = [];
+    for (const ev of data.events.slice(0, 12)) {
+      if (ev.status === "completed") {
+        items.push({
+          id: `ev-done-${ev.id}`,
+          text: `[SIMULATED] ${ev.truck_id} completed collection at ${ev.bin_id} (${
+            ev.completion_method === "manual_confirmed"
+              ? "Manual confirmation"
+              : ev.completion_method === "telemetry_detected"
+              ? "Telemetry verified"
+              : "Auto collected"
+          }).`,
+          time: formatTimestamp(ev.completion_at ?? ev.dispatch_at),
+        });
+      } else if (ev.status === "awaiting_manual_collection") {
+        items.push({
+          id: `ev-wait-${ev.id}`,
+          text: `[SIMULATED] ${ev.truck_id} arrived at ${ev.bin_id} — Awaiting manual collection.`,
+          time: formatTimestamp(ev.arrival_at ?? ev.dispatch_at),
+        });
+      } else if (ev.status === "cancelled") {
+        items.push({
+          id: `ev-cancel-${ev.id}`,
+          text: `[SIMULATED] Mission for ${ev.bin_id} (${ev.truck_id}) was cancelled.`,
+          time: formatTimestamp(ev.completion_at ?? ev.dispatch_at),
+        });
+      } else {
+        items.push({
+          id: `ev-go-${ev.id}`,
+          text: `[SIMULATED] ${ev.truck_id} dispatched to ${ev.bin_id} (${formatCollectionStatus(
+            ev.status
+          )}).`,
+          time: formatTimestamp(ev.dispatch_at),
+        });
+      }
+    }
+    for (const t of sim?.trucks ?? []) {
+      if (t.state === "RETURNING" || t.state === "UNLOADING") {
+        items.unshift({
+          id: `truck-ret-${t.truck_id}`,
+          text: `[SIMULATED] ${t.truck_id} ${formatTruckState(t.state).toLowerCase()}.`,
+          time: formatTimestamp(t.updated_at),
+        });
+      }
+    }
+    return items.slice(0, 10);
+  }, [data.events, sim?.trucks]);
+
   if (!sim) {
-    return <div className="empty-state">Loading virtual city digital twin...</div>;
+    return <div className="empty-state">Loading Smart City digital twin...</div>;
   }
 
   async function runAction(fn: () => Promise<unknown>, okMsg?: string) {
@@ -34,7 +88,7 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
       await onRefresh();
       if (okMsg) setActionMsg(okMsg);
     } catch (err) {
-      setActionErr(err instanceof Error ? err.message : "Action failed");
+      setActionErr(err instanceof Error ? err.message : "Operation failed");
     } finally {
       setBusy(false);
     }
@@ -46,38 +100,41 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
       : null;
   const selectedPhysDetail =
     selected?.kind === "physical" ? data.binDetails[selected.binId] ?? null : null;
+  const selectedQueueItem = selected
+    ? sim.unified_queue.find((q) => q.bin_id === selected.binId) ?? null
+    : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Simulation Control Bar */}
-      <div className="card" style={{ padding: "14px 18px" }}>
+      {/* Compact Simulation Toolbar */}
+      <div className="card" style={{ padding: "12px 16px" }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div className="controls-row">
             <button
-              className={sim.running ? "btn" : "btn btn-success"}
+              className={sim.running ? "btn btn-sm" : "btn btn-success btn-sm"}
               disabled={busy || sim.running}
               onClick={() => runAction(() => api.startSimulation(), "Simulation started")}
             >
-              <Play size={14} /> Start Simulation
+              <Play size={14} /> Start
             </button>
             <button
-              className="btn"
+              className="btn btn-sm"
               disabled={busy || !sim.running}
               onClick={() => runAction(() => api.pauseSimulation(), "Simulation paused")}
             >
               <Pause size={14} /> Pause
             </button>
             <button
-              className="btn"
+              className="btn btn-sm"
               disabled={busy}
               onClick={() =>
                 runAction(
                   () => api.resetSimulation(),
-                  "Simulated bins and trucks reset (physical telemetry untouched)"
+                  "Simulated bins and fleet reset (physical data untouched)"
                 )
               }
             >
-              <RotateCcw size={14} /> Reset Simulation
+              <RotateCcw size={14} /> Reset
             </button>
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
               Speed:
@@ -107,14 +164,12 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                   )
                 }
               />
-              Auto-dispatch trucks
+              Auto-dispatch
             </label>
           </div>
-          <div className="controls-row">
-            <span className={sim.running ? "badge badge-green" : "badge badge-grey"}>
-              {sim.running ? `RUNNING • Tick #${sim.tick_count}` : `PAUSED • Tick #${sim.tick_count}`}
-            </span>
-          </div>
+          <span className={sim.running ? "badge badge-green" : "badge badge-grey"}>
+            {sim.running ? `Running • Step ${sim.tick_count}` : `Paused • Step ${sim.tick_count}`}
+          </span>
         </div>
         {actionMsg && (
           <div style={{ marginTop: 8, fontSize: 12.5, color: "var(--green)" }}>{actionMsg}</div>
@@ -124,16 +179,28 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
         )}
       </div>
 
-      {/* Main Split: SVG Map + Inspector */}
+      {/* Dominant Map + Compact Bin Inspector */}
       <div className="twin-layout">
         <div className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Smart-City Virtual Collection Map</h2>
+              <h2 className="card-title">Smart City Digital Twin</h2>
               <p className="card-subtitle">
-                Fictional city road network with 2 physical nodes, 8 simulated bins, 2 trucks, and 1 depot
+                Illustrative city network with 2 physical bins, 8 simulated bins, 2 simulated trucks, and Dijkstra routing
               </p>
             </div>
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={busy}
+              onClick={() =>
+                runAction(
+                  () => api.dispatchTruck({}),
+                  "Dispatched available truck to highest-priority eligible bin"
+                )
+              }
+            >
+              <Send size={13} /> Dispatch Next Eligible
+            </button>
           </div>
           <CityTwinMap
             simulation={sim}
@@ -144,16 +211,16 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
           />
         </div>
 
-        {/* Selected Bin Detail Panel */}
+        {/* Bin Interaction Panel */}
         <div className="card">
           <div className="card-header">
             <div>
               <h2 className="card-title">
-                {selected ? `Inspector: ${selected.binId}` : "Select a Bin"}
+                {selected ? `Selected: ${selected.binId}` : "Select a Bin"}
               </h2>
               <p className="card-subtitle">
                 {selected?.kind === "physical"
-                  ? "Physical ESP32 Node (Read-Only Live Telemetry)"
+                  ? "Physical ESP32 Node (Read-only)"
                   : "Simulated Digital Twin Bin"}
               </p>
             </div>
@@ -163,7 +230,7 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                   selected.kind === "physical" ? "badge badge-blue" : "badge badge-grey"
                 }
               >
-                {selected.kind === "physical" ? "PHYSICAL" : "SIMULATED"}
+                {selected.kind === "physical" ? "Physical" : "Simulated"}
               </span>
             )}
           </div>
@@ -172,23 +239,11 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="kv-grid">
                 <div className="kv-item">
-                  <div className="kv-label">Sector</div>
-                  <div className="kv-val" style={{ fontSize: 13 }}>
-                    {selectedSimBin.sector}
-                  </div>
-                </div>
-                <div className="kv-item">
-                  <div className="kv-label">Last Collected</div>
-                  <div className="kv-val" style={{ fontSize: 12 }}>
-                    {formatTimestamp(selectedSimBin.last_collection_at)}
-                  </div>
-                </div>
-                <div className="kv-item">
-                  <div className="kv-label">Fill Level</div>
+                  <div className="kv-label">Fill percentage</div>
                   <div className="kv-val">{selectedSimBin.fill_percent.toFixed(1)}%</div>
                 </div>
                 <div className="kv-item">
-                  <div className="kv-label">Gas Response</div>
+                  <div className="kv-label">Gas response</div>
                   <div className="kv-val">
                     {selectedSimBin.gas_relative_percent.toFixed(1)}%
                   </div>
@@ -198,12 +253,14 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                   <div className="kv-val">{selectedSimBin.temperature_c.toFixed(1)} °C</div>
                 </div>
                 <div className="kv-item">
-                  <div className="kv-label">Humidity</div>
-                  <div className="kv-val">{selectedSimBin.humidity.toFixed(1)}%</div>
+                  <div className="kv-label">Collection status</div>
+                  <div className="kv-val" style={{ fontSize: 13 }}>
+                    {formatCollectionStatus(selectedQueueItem?.collection_status)}
+                  </div>
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                 <RiskBadge level={selectedSimBin.risk_level} />
                 <PriorityBadge
                   level={selectedSimBin.priority_level}
@@ -211,22 +268,20 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                 />
               </div>
 
-              {/* Demonstration controls for simulated bin */}
               <div
                 style={{
                   borderTop: "1px solid var(--border)",
-                  paddingTop: 12,
+                  paddingTop: 10,
                   display: "flex",
                   flexDirection: "column",
-                  gap: 10,
+                  gap: 8,
                 }}
               >
                 <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                  Demonstration Controls (Simulated Only)
+                  Simulated Bin Controls
                 </div>
-
-                <label style={{ fontSize: 12.5 }}>
-                  Set Fill % ({selectedSimBin.fill_percent.toFixed(0)}%)
+                <label style={{ fontSize: 12 }}>
+                  Fill % ({selectedSimBin.fill_percent.toFixed(0)}%)
                   <input
                     type="range"
                     min={0}
@@ -243,9 +298,8 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                     }
                   />
                 </label>
-
-                <label style={{ fontSize: 12.5 }}>
-                  Set Gas Relative % ({selectedSimBin.gas_relative_percent.toFixed(0)}%)
+                <label style={{ fontSize: 12 }}>
+                  Gas response ({selectedSimBin.gas_relative_percent.toFixed(0)}%)
                   <input
                     type="range"
                     min={0}
@@ -262,7 +316,6 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                     }
                   />
                 </label>
-
                 <div className="controls-row">
                   <button
                     className="btn btn-danger btn-sm"
@@ -273,7 +326,7 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                           api.updateSimulatedBin(selectedSimBin.bin_id, {
                             trigger_high_risk: true,
                           }),
-                        `Triggered illustrative high-risk state on ${selectedSimBin.bin_id}`
+                        `Triggered high-risk state on ${selectedSimBin.bin_id}`
                       )
                     }
                   >
@@ -285,11 +338,11 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                     onClick={() =>
                       runAction(
                         () => api.dispatchTruck({ bin_id: selectedSimBin.bin_id }),
-                        `Dispatched available truck to ${selectedSimBin.bin_id}`
+                        `Dispatched truck to ${selectedSimBin.bin_id}`
                       )
                     }
                   >
-                    <Send size={13} /> Dispatch Truck
+                    <Send size={13} /> Dispatch
                   </button>
                 </div>
               </div>
@@ -298,6 +351,20 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
 
           {selectedPhysDetail && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="kv-grid">
+                <div className="kv-item">
+                  <div className="kv-label">Fill percentage</div>
+                  <div className="kv-val">
+                    {formatNullableNumber(selectedPhysDetail.latest_telemetry?.fill_percent, "%")}
+                  </div>
+                </div>
+                <div className="kv-item">
+                  <div className="kv-label">Collection status</div>
+                  <div className="kv-val" style={{ fontSize: 13 }}>
+                    {formatCollectionStatus(selectedQueueItem?.collection_status)}
+                  </div>
+                </div>
+              </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <span
                   className={
@@ -306,7 +373,7 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                       : "badge badge-grey"
                   }
                 >
-                  {selectedPhysDetail.status.toUpperCase()}
+                  {selectedPhysDetail.status === "online" ? "Online" : "Offline"}
                 </span>
                 <RiskBadge level={selectedPhysDetail.risk?.risk_level} />
                 <PriorityBadge
@@ -314,56 +381,209 @@ export function DigitalTwinPage({ data, onRefresh }: DigitalTwinPageProps) {
                   score={selectedPhysDetail.priority?.priority_score}
                 />
               </div>
-
-              {selectedPhysDetail.status === "offline" && (
-                <div className="banner banner-warn">
-                  Physical bin is offline. No fabricated values are shown; any prior values are stale.
-                </div>
-              )}
-
-              <div className="kv-grid">
-                <div className="kv-item">
-                  <div className="kv-label">Fill Level</div>
-                  <div className="kv-val">
-                    {formatNullableNumber(selectedPhysDetail.latest_telemetry?.fill_percent, "%")}
-                  </div>
-                </div>
-                <div className="kv-item">
-                  <div className="kv-label">Gas ADC / Model</div>
-                  <div className="kv-val">
-                    {selectedPhysDetail.latest_telemetry?.gas_raw ?? "Unavailable"} (
-                    {selectedPhysDetail.mq_type ?? "Unknown"})
-                  </div>
-                </div>
-                <div className="kv-item">
-                  <div className="kv-label">Temperature</div>
-                  <div className="kv-val">
-                    {formatNullableNumber(selectedPhysDetail.latest_telemetry?.temperature_c, " °C")}
-                  </div>
-                </div>
-                <div className="kv-item">
-                  <div className="kv-label">Last Seen</div>
-                  <div className="kv-val" style={{ fontSize: 12 }}>
-                    {formatTimestamp(selectedPhysDetail.last_seen_at)}
-                  </div>
-                </div>
-              </div>
-
               <button
                 className="btn btn-primary btn-sm"
-                disabled={busy || selectedPhysDetail.status === "offline"}
+                disabled={busy || !selectedQueueItem?.eligible_for_dispatch}
                 onClick={() =>
                   runAction(
                     () => api.dispatchTruck({ bin_id: selectedPhysDetail.bin_id }),
-                    `Dispatched truck to ${selectedPhysDetail.bin_id} (awaits manual confirmation on arrival)`
+                    `Dispatched simulated truck to ${selectedPhysDetail.bin_id}`
                   )
                 }
               >
-                <Send size={13} /> Dispatch Truck to Physical Bin
+                <Send size={13} /> Manual Dispatch to Physical Bin
               </button>
             </div>
           )}
         </div>
+      </div>
+
+      {/* Collection Fleet + Live Activity Log */}
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Simulated Collection Fleet</h2>
+              <p className="card-subtitle">All truck operations below are simulated</p>
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {sim.trucks.map((truck) => {
+              const pct = truck.capacity > 0 ? (truck.current_load / truck.capacity) * 100 : 0;
+              return (
+                <div
+                  key={truck.truck_id}
+                  style={{
+                    padding: 12,
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--surface-subtle)",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <Truck size={15} /> {truck.truck_id}
+                    </strong>
+                    <span
+                      className={
+                        truck.state === "IDLE"
+                          ? "badge badge-green"
+                          : truck.state === "AWAITING_MANUAL_COLLECTION"
+                          ? "badge badge-amber"
+                          : "badge badge-blue"
+                      }
+                    >
+                      {formatTruckState(truck.state)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 12.5,
+                      marginTop: 6,
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    <span>Destination: {truck.assigned_bin_id ?? "Depot / Standby"}</span>
+                    <span>Collections: {truck.collection_count}</span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 12,
+                      marginTop: 6,
+                    }}
+                  >
+                    <span>Load: {truck.current_load.toFixed(1)} / {truck.capacity.toFixed(0)}</span>
+                    <span>{pct.toFixed(0)}%</span>
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${Math.min(100, pct)}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Collection Activity Log</h2>
+              <p className="card-subtitle">Simulated dispatch, arrival, and collection events</p>
+            </div>
+          </div>
+          {activityItems.length === 0 ? (
+            <div className="empty-state">No collection activity recorded yet.</div>
+          ) : (
+            <div className="activity-log">
+              {activityItems.map((item) => (
+                <div className="activity-item" key={item.id}>
+                  <span>{item.text}</span>
+                  <span style={{ color: "var(--text-muted)", whiteSpace: "nowrap", fontSize: 11.5 }}>
+                    {item.time}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Collection Event History (with physical confirmation control) */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Collection Event History</h2>
+            <p className="card-subtitle">
+              Physical collections require manual confirmation or 3 consecutive real telemetry drops
+            </p>
+          </div>
+        </div>
+        {data.events.length === 0 ? (
+          <div className="empty-state">No collection events recorded yet.</div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>Bin</th>
+                  <th>Type</th>
+                  <th>Truck (Sim)</th>
+                  <th>Fill Before → After</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.events.slice(0, 12).map((ev) => (
+                  <tr key={ev.id}>
+                    <td>#{ev.id}</td>
+                    <td>
+                      <strong>{ev.bin_id}</strong>
+                    </td>
+                    <td>
+                      <span
+                        className={
+                          ev.bin_type === "physical" ? "badge badge-blue" : "badge badge-grey"
+                        }
+                      >
+                        {ev.bin_type === "physical" ? "Physical" : "Simulated"}
+                      </span>
+                    </td>
+                    <td>{ev.truck_id}</td>
+                    <td>
+                      {formatNullableNumber(ev.fill_before, "%")} →{" "}
+                      {formatNullableNumber(ev.fill_after, "%")}
+                    </td>
+                    <td>
+                      <span
+                        className={
+                          ev.status === "completed"
+                            ? "badge badge-green"
+                            : ev.status === "awaiting_manual_collection"
+                            ? "badge badge-amber"
+                            : "badge badge-blue"
+                        }
+                      >
+                        {formatCollectionStatus(ev.status)}
+                      </span>
+                    </td>
+                    <td>
+                      {ev.bin_type === "physical" &&
+                      ev.status === "awaiting_manual_collection" ? (
+                        <button
+                          className="btn btn-success btn-sm"
+                          disabled={busy}
+                          onClick={() =>
+                            runAction(
+                              () => api.confirmCollectionEvent(ev.id),
+                              `Confirmed physical collection #${ev.id}`
+                            )
+                          }
+                        >
+                          <CheckCircle2 size={13} /> Confirm Emptied
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

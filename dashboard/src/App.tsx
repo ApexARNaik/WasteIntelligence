@@ -1,31 +1,22 @@
 import { useState } from "react";
 import {
   Activity,
-  AlertTriangle,
   BarChart3,
-  Cpu,
   LayoutDashboard,
   Map as MapIcon,
   RefreshCw,
   Settings,
-  Truck,
 } from "lucide-react";
 import { useDashboardData } from "./hooks/useDashboardData";
-import { AlertsPage } from "./pages/AlertsPage";
-import { AnalyticsMLPage } from "./pages/AnalyticsMLPage";
-import { BinMonitoringPage } from "./pages/BinMonitoringPage";
-import { DigitalTwinPage } from "./pages/DigitalTwinPage";
-import { FleetCollectionPage } from "./pages/FleetCollectionPage";
+import { AnalyticsPage } from "./pages/AnalyticsMLPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { SmartCityPage } from "./pages/DigitalTwinPage";
 
 const NAV_ITEMS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "twin", label: "Digital Twin", icon: MapIcon },
-  { id: "bins", label: "Bin Monitoring", icon: Cpu },
-  { id: "fleet", label: "Fleet & Collection", icon: Truck },
-  { id: "alerts", label: "Alerts", icon: AlertTriangle },
-  { id: "analytics", label: "Analytics & ML", icon: BarChart3 },
+  { id: "smart-city", label: "Smart City", icon: MapIcon },
+  { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -33,7 +24,18 @@ export function App() {
   const [activeTab, setActiveTab] = useState<string>("overview");
   const { data, loading, backendError, lastUpdated, refresh } = useDashboardData(3000);
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
+  const isDisconnected = Boolean(backendError);
+  const overallStatus = isDisconnected
+    ? "Disconnected"
+    : data.health?.status === "ok"
+    ? "System Connected"
+    : "Degraded (Broker Offline)";
+
+  const statusBadgeClass = isDisconnected
+    ? "badge badge-red"
+    : data.health?.status === "ok"
+    ? "badge badge-green"
+    : "badge badge-amber";
 
   return (
     <div className="app-shell">
@@ -42,7 +44,7 @@ export function App() {
           <Activity size={22} color="#38bdf8" />
           <div>
             <div className="brand-title">Waste Intelligence</div>
-            <div className="brand-sub">Smart-City Control Centre</div>
+            <div className="brand-sub">Municipal Control Centre</div>
           </div>
         </div>
 
@@ -64,20 +66,16 @@ export function App() {
 
         <div className="sidebar-footer">
           <div>
-            Backend:{" "}
-            <strong style={{ color: backendError ? "#fca5a5" : "#86efac" }}>
-              {backendError ? "Disconnected" : data.health?.status.toUpperCase() ?? "Connecting"}
+            System:{" "}
+            <strong style={{ color: isDisconnected ? "#fca5a5" : "#86efac" }}>
+              {isDisconnected ? "Disconnected" : "Online"}
             </strong>
           </div>
           <div>
-            Simulation:{" "}
+            City Simulation:{" "}
             <strong style={{ color: data.simulation?.running ? "#86efac" : "#cbd5e1" }}>
               {data.simulation?.running ? "Running" : "Paused"}
             </strong>
-          </div>
-          <div>
-            Last sync:{" "}
-            {lastUpdated ? lastUpdated.toLocaleTimeString() : "—"}
           </div>
         </div>
       </aside>
@@ -85,32 +83,14 @@ export function App() {
       <div className="main-area">
         <header className="topbar">
           <div className="topbar-title">
-            <h1>{currentNav.label}</h1>
-            <p>
-              Real-time ESP32 monitoring (BIN_01, BIN_02) + isolated virtual city simulation (SIM_01–08)
-            </p>
+            <h1>Waste Intelligence</h1>
+            <p>Smart Waste Management System</p>
           </div>
 
           <div className="topbar-status">
-            <span
-              className={
-                backendError
-                  ? "badge badge-red"
-                  : data.health?.status === "ok"
-                  ? "badge badge-green"
-                  : "badge badge-amber"
-              }
-            >
-              {backendError
-                ? "API Offline"
-                : `API ${data.health?.status.toUpperCase() ?? "Loading"}`}
-            </span>
-            <span
-              className={
-                data.health?.mqtt_connected ? "badge badge-green" : "badge badge-amber"
-              }
-            >
-              MQTT {data.health?.mqtt_connected ? "Connected" : "Disconnected"}
+            <span className={statusBadgeClass}>{overallStatus}</span>
+            <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+              Last updated: {lastUpdated ? lastUpdated.toLocaleTimeString() : "—"}
             </span>
             <button className="btn btn-sm" onClick={() => void refresh()}>
               <RefreshCw size={13} /> Refresh
@@ -122,8 +102,8 @@ export function App() {
           {backendError && (
             <div className="banner banner-error">
               <div>
-                <strong>Backend connection error:</strong> {backendError}. Ensure FastAPI is
-                running on <code>127.0.0.1:8000</code>.
+                <strong>Backend disconnected:</strong> {backendError}. Displayed readings may be
+                stale until connection to <code>127.0.0.1:8000</code> is restored.
               </div>
               <button className="btn btn-sm" onClick={() => void refresh()}>
                 Retry
@@ -132,21 +112,20 @@ export function App() {
           )}
 
           {loading && !data.health && !backendError ? (
-            <div className="empty-state">Loading Smart Waste Intelligence dashboard...</div>
+            <div className="empty-state">Loading Waste Intelligence Control Centre...</div>
           ) : (
             <>
               {activeTab === "overview" && (
-                <OverviewPage data={data} onNavigate={setActiveTab} />
+                <OverviewPage
+                  data={data}
+                  isDisconnected={isDisconnected}
+                  onNavigate={setActiveTab}
+                />
               )}
-              {activeTab === "twin" && (
-                <DigitalTwinPage data={data} onRefresh={refresh} />
+              {activeTab === "smart-city" && (
+                <SmartCityPage data={data} onRefresh={refresh} />
               )}
-              {activeTab === "bins" && <BinMonitoringPage data={data} />}
-              {activeTab === "fleet" && (
-                <FleetCollectionPage data={data} onRefresh={refresh} />
-              )}
-              {activeTab === "alerts" && <AlertsPage data={data} />}
-              {activeTab === "analytics" && <AnalyticsMLPage data={data} />}
+              {activeTab === "analytics" && <AnalyticsPage data={data} />}
               {activeTab === "settings" && (
                 <SettingsPage data={data} onRefresh={refresh} />
               )}

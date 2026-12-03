@@ -262,11 +262,17 @@ Dashboard & Backend URLs:
 - **Capacity & Waste Conservation:** Trucks only accept missions whose estimated fill fits in remaining capacity; if a bin fills further during travel, the truck collects only up to its remaining capacity and leaves the remainder in the bin without discarding waste.
 - **Physical Collection Behaviour:** Offline physical bins and bins with `UNAVAILABLE` scores are excluded from automatic dispatch. When a truck arrives at a physical bin, it sets the event to `awaiting_manual_collection` without altering real sensor readings; completion occurs only via manual confirmation (`POST /api/collection/events/{id}/confirm`) or sustained real fill decrease across 3 consecutive valid real telemetry readings (`telemetry_detected`).
 
+### Dashboard Structure (4 Pages)
+1. **Overview:** 4 summary KPIs, live physical bin monitoring (`BIN_01`, `BIN_02`) with graphical fill indicators and collapsible sensor details, compact collection priority queue, and recent alerts.
+2. **Smart City:** Dominant illustrative SVG digital twin map, compact simulation toolbar (`Start`, `Pause`, `Reset`, speed, auto-dispatch), interactive bin inspector, simulated truck fleet cards, collection activity log, and event history with manual confirmation.
+3. **Analytics:** 3 tabs — **Sensor Analytics** (historical charts), **Communication Analytics** (Wi-Fi vs LoRa received packets and LoRa RSSI/SNR), and **Intelligence & ML** (risk/priority distributions and supplementary RF vs ANN comparison).
+4. **Settings:** Sensor calibration status, risk & collection configuration, system connectivity information, and simulation parameters.
+
 ### Demo Walkthrough (No Hardware Required)
 1. Start Terminal 3 (FastAPI) and Terminal 4 (React dashboard) — Mosquitto and serial bridge are optional for pure simulation demos.
-2. Open `http://127.0.0.1:5173` and go to **Digital Twin**.
-3. Click **Start Simulation**, adjust speed (e.g., `2x`), or click any `SIM_01`–`SIM_08` marker and click **Trigger High Risk** to watch automatic truck dispatch and animated road traversal.
-4. Inspect **Fleet & Collection** for the unified priority queue and collection event history, and **Bin Monitoring** to confirm offline physical bins remain offline without fabricated readings.
+2. Open `http://127.0.0.1:5173` on **Overview** to inspect physical bin status, queue, and alerts.
+3. Switch to **Smart City**, click **Start**, adjust speed (e.g., `2x`), or click any `SIM_01`–`SIM_08` marker and click **Trigger High Risk** to watch automatic truck dispatch and animated road traversal.
+4. Check the **Collection Activity Log** and **Collection Event History** on **Smart City**, and verify offline physical bins remain offline without fabricated readings on **Overview**.
 
 ## 10. Synthetic Telemetry Publisher
 

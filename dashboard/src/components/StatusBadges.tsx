@@ -1,8 +1,13 @@
 import type { PriorityLevel, RiskLevel } from "../types/api";
-import { priorityBadgeClass, riskBadgeClass } from "../utils/format";
+import {
+  formatPriorityLabel,
+  formatRiskLabel,
+  priorityBadgeClass,
+  riskBadgeClass,
+} from "../utils/format";
 
 export function RiskBadge({ level }: { level: RiskLevel | string | null | undefined }) {
-  return <span className={riskBadgeClass(level)}>{level ?? "UNKNOWN"}</span>;
+  return <span className={riskBadgeClass(level)}>{formatRiskLabel(level)}</span>;
 }
 
 export function PriorityBadge({
@@ -12,9 +17,10 @@ export function PriorityBadge({
   level: PriorityLevel | string | null | undefined;
   score?: number | null;
 }) {
+  const baseLabel = formatPriorityLabel(level);
   const label =
     score !== null && score !== undefined
-      ? `${level ?? "UNAVAILABLE"} (${score.toFixed(1)})`
-      : level ?? "UNAVAILABLE";
+      ? `${baseLabel} (${score.toFixed(0)})`
+      : baseLabel;
   return <span className={priorityBadgeClass(level)}>{label}</span>;
 }
